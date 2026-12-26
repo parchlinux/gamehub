@@ -5,6 +5,12 @@ All notable changes to Parch Linux Gamehub will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-26
+
+### Added
+
+- **Move Wine Prefix to Gamehub**: Imported games with an external linked Wine prefix (such as Heroic games) now offer a **Move Prefix to Gamehub** action in Game Details to safely move the prefix into `~/.local/share/gamehub/prefixes/<game-id>` (with symlink preservation across filesystems).
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

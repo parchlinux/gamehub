@@ -84,13 +84,17 @@ impl GameEntry {
         }
     }
 
+    pub fn default_prefix_dir(&self) -> PathBuf {
+        data_dir().join("prefixes").join(&self.id)
+    }
+
     pub fn prefix_dir(&self) -> PathBuf {
         if let Some(ref custom) = self.prefix_path {
             if !custom.trim().is_empty() {
                 return PathBuf::from(custom);
             }
         }
-        data_dir().join("prefixes").join(&self.id)
+        self.default_prefix_dir()
     }
 
     pub fn exe_dir(&self) -> Option<PathBuf> {
@@ -103,6 +107,79 @@ impl GameEntry {
 pub fn data_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     PathBuf::from(home).join(".local/share/gamehub")
+}
+
+/// Recursively copy `src` to `dst`, preserving symlinks without following them
+/// (essential for Wine prefixes whose `dosdevices/` contain symlinks like `z: -> /`).
+fn copy_dir_preserving_symlinks(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if file_type.is_symlink() {
+            let target = std::fs::read_link(&from)?;
+            std::os::unix::fs::symlink(target, &to)?;
+        } else if file_type.is_dir() {
+            copy_dir_preserving_symlinks(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Move a Wine prefix directory from `src` to `dst`. Uses an atomic `rename`
+/// when both paths are on the same filesystem, falling back to a symlink-safe
+/// copy + delete across filesystems.
+pub fn move_prefix_dir(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    if !src.is_dir() {
+        return Err(format!("Source prefix not found: {}", src.display()));
+    }
+    if let (Ok(cs), Ok(cd)) = (std::fs::canonicalize(src), std::fs::canonicalize(dst)) {
+        if cs == cd {
+            return Ok(());
+        }
+    }
+    if dst.exists() {
+        let is_empty = dst
+            .read_dir()
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
+        if is_empty {
+            let _ = std::fs::remove_dir(dst);
+        } else {
+            return Err(format!(
+                "Destination prefix already exists and is not empty: {}",
+                dst.display()
+            ));
+        }
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create prefix parent directory: {}", e))?;
+    }
+
+    if std::fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+
+    let tmp_dst = dst.with_extension("moving");
+    if tmp_dst.exists() {
+        let _ = std::fs::remove_dir_all(&tmp_dst);
+    }
+    copy_dir_preserving_symlinks(src, &tmp_dst).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&tmp_dst);
+        format!("Failed to copy prefix: {}", e)
+    })?;
+    std::fs::rename(&tmp_dst, dst).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&tmp_dst);
+        format!("Failed to finalize moved prefix: {}", e)
+    })?;
+    std::fs::remove_dir_all(src)
+        .map_err(|e| format!("Copied prefix, but could not remove original: {}", e))?;
+    Ok(())
 }
 
 /// JSON-backed store of the user's game library at ~/.local/share/gamehub/games.json
@@ -321,5 +398,25 @@ mod tests {
         assert_eq!(lib.group_game_count(&grp.id), 1);
         assert!(lib.remove_group(&grp.id));
         assert_eq!(lib.get("elden-ring").unwrap().group_id, None);
+    }
+
+    #[test]
+    fn test_move_prefix_dir_preserves_symlinks() {
+        let base = std::env::temp_dir().join(format!("gamehub-prefix-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src_prefix");
+        let dst = base.join("dst/default_prefix");
+        std::fs::create_dir_all(src.join("dosdevices")).unwrap();
+        std::fs::write(src.join("system.reg"), b"REGEDIT4").unwrap();
+        std::os::unix::fs::symlink("../drive_c", src.join("dosdevices/c:")).unwrap();
+
+        move_prefix_dir(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert!(dst.join("system.reg").is_file());
+        assert_eq!(
+            std::fs::read_link(dst.join("dosdevices/c:")).unwrap(),
+            PathBuf::from("../drive_c")
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -425,6 +425,100 @@ fn build_manage_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
             });
         }
         manage_list.append(&prefix_row);
+
+        if game.prefix_path.is_some() {
+            let dst = game.default_prefix_dir();
+            let move_row = adw::ActionRow::builder()
+                .title("Move Prefix to Gamehub")
+                .subtitle(format!("Move into {}", dst.display()))
+                .subtitle_lines(0)
+                .activatable(true)
+                .build();
+            move_row.add_prefix(&gtk::Image::from_icon_name("folder-visiting-symbolic"));
+            {
+                let state = state.clone();
+                let game = game.clone();
+                move_row.connect_activated(move |row| {
+                    if GameRunner::is_running(&game.id) {
+                        toast(&state, "Stop the game before moving its prefix");
+                        return;
+                    }
+                    let Some(window) = row.root().and_downcast_ref::<gtk::Window>().cloned()
+                    else {
+                        return;
+                    };
+                    let src = game.prefix_dir();
+                    let dst = game.default_prefix_dir();
+                    let dlg = adw::AlertDialog::builder()
+                        .heading("Move Wine Prefix?")
+                        .body(format!(
+                            "Move the prefix from:\n{}\n\nto Gamehub's default folder:\n{}",
+                            src.display(),
+                            dst.display()
+                        ))
+                        .build();
+                    dlg.add_response("cancel", "Cancel");
+                    dlg.add_response("move", "Move Prefix");
+                    dlg.set_response_appearance("move", adw::ResponseAppearance::Suggested);
+                    dlg.set_default_response(Some("cancel"));
+                    dlg.set_close_response("cancel");
+
+                    let state_dlg = state.clone();
+                    let game_id = game.id.clone();
+                    let row_ref = row.clone();
+                    dlg.choose(Some(&window), gio::Cancellable::NONE, move |resp| {
+                        if resp != "move" {
+                            return;
+                        }
+                        row_ref.set_sensitive(false);
+                        toast(&state_dlg, "Moving Wine prefix…");
+                        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+                        let src_w = src.clone();
+                        let dst_w = dst.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(crate::modules::game_library::move_prefix_dir(
+                                &src_w, &dst_w,
+                            ));
+                        });
+                        let state_done = state_dlg.clone();
+                        let gid = game_id.clone();
+                        let row_done = row_ref.clone();
+                        glib::timeout_add_local(
+                            std::time::Duration::from_millis(100),
+                            move || {
+                                let Ok(res) = rx.try_recv() else {
+                                    return glib::ControlFlow::Continue;
+                                };
+                                row_done.set_sensitive(true);
+                                match res {
+                                    Ok(()) => {
+                                        {
+                                            let mut lib = state_done.library.borrow_mut();
+                                            if let Some(mut entry) = lib.get(&gid).cloned() {
+                                                entry.prefix_path = None;
+                                                lib.update(entry);
+                                            }
+                                        }
+                                        state_done.preflight.borrow_mut().remove(&gid);
+                                        if state_done.current_detail.borrow().as_deref()
+                                            == Some(gid.as_str())
+                                        {
+                                            populate_detail(&state_done, &gid);
+                                        }
+                                        toast(&state_done, "Prefix moved to Gamehub");
+                                    }
+                                    Err(e) => {
+                                        toast(&state_done, &format!("Move failed: {}", e));
+                                    }
+                                }
+                                glib::ControlFlow::Break
+                            },
+                        );
+                    });
+                });
+            }
+            manage_list.append(&move_row);
+        }
     }
 
     // Edit
