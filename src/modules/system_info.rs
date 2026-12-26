@@ -10,19 +10,9 @@ pub struct SystemStatus {
     pub driver: String,
     pub vulkan_supported: bool,
     pub chaotic_aur_installed: bool,
-    #[allow(dead_code)]
     pub kernel_manager_installed: bool,
-    #[allow(dead_code)]
-    pub driver_manager_installed: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct InstalledLauncher {
-    pub id: String,
-    pub name: Option<String>,
-    #[allow(dead_code)]
-    pub icon: Option<String>,
-    pub command: String,
+    pub pastor_installed: bool,
+    pub mirrorman_installed: bool,
 }
 
 impl SystemInfo {
@@ -86,9 +76,17 @@ impl SystemInfo {
             .unwrap_or(false)
     }
 
-    pub fn check_driver_manager(&self) -> bool {
+    pub fn check_pastor(&self) -> bool {
         Command::new("which")
-            .arg("parch-driver-manager")
+            .arg("pastor")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    pub fn check_mirrorman(&self) -> bool {
+        Command::new("which")
+            .arg("mirrorman")
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
@@ -102,39 +100,8 @@ impl SystemInfo {
             vulkan_supported: self.check_vulkan(),
             chaotic_aur_installed: self.check_chaotic_aur(),
             kernel_manager_installed: self.check_kernel_manager(),
-            driver_manager_installed: self.check_driver_manager(),
+            pastor_installed: self.check_pastor(),
+            mirrorman_installed: self.check_mirrorman(),
         }
-    }
-
-    pub fn get_installed_launchers(&self) -> Vec<InstalledLauncher> {
-        let launchers = vec![
-            ("steam", "Steam", "steam"),
-            ("lutris", "Lutris", "lutris"),
-            ("heroic-games-launcher-bin", "Heroic Games Launcher", "heroic"),
-            ("bottles", "Bottles", "bottles"),
-            ("minigalaxy", "Minigalaxy", "minigalaxy"),
-            ("retroarch", "RetroArch", "retroarch"),
-            ("prismlauncher", "Prism Launcher", "prismlauncher"),
-            ("cartridges", "Cartridges", "cartridges"),
-            ("parchdroid", "Parchdroid", "parchdroid"),
-            ("itch-bin", "itch.io", "itch"),
-        ];
-
-        launchers
-            .into_iter()
-            .filter_map(|(id, name, command)| {
-                Command::new("which")
-                    .arg(command)
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .map(|_| InstalledLauncher {
-                        id: id.to_string(),
-                        name: Some(name.to_string()),
-                        icon: None,
-                        command: command.to_string(),
-                    })
-            })
-            .collect()
     }
 }

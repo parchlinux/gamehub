@@ -1,23 +1,251 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use adw::prelude::*;
-use gtk::glib;
 use gtk::gio;
+use gtk::glib;
 
 use crate::config::AppConfig;
+use crate::modules::game_library::{GameLibrary, GROUP_COLORS};
 use crate::ui::pages;
 
 /// One entry in the sidebar: (stack name, page title, icon).
 const NAV_ITEMS: &[(&str, &str, &str)] = &[
     ("games", "Games", "applications-games-symbolic"),
     ("dashboard", "Dashboard", "view-grid-symbolic"),
-    ("launchers", "Launchers", "applications-games"),
-    ("proton", "Proton Tools", "media-playback-start"),
+    ("proton", "Proton Tools", "media-playback-start-symbolic"),
     ("compatibility", "Compatibility", "emblem-ok-symbolic"),
-    ("steam-session", "Steam Session", "computer"),
-    ("tools", "Tools", "applications-utilities"),
-    ("settings", "Settings", "preferences-system"),
+    ("steam-session", "Steam Session", "computer-symbolic"),
+    ("tools", "Tools", "applications-utilities-symbolic"),
+    ("settings", "Settings", "preferences-system-symbolic"),
 ];
 
-/// Build a toggle button bound to the desktop split view's `show-sidebar` property.
+/// Register reusable CSS classes once per display (group dot/swatch colors
+/// and matching border-radius for game card FlowBoxChild hover states).
+fn ensure_app_css() {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    let mut css = String::from(
+        "flowboxchild.game-card-child { padding: 0; border-radius: 12px; }\n\
+         flowboxchild.game-card-child:hover { background: transparent; }\n\
+         .game-card-box { border-radius: 12px; transition: background-color 180ms ease, box-shadow 180ms ease; }\n\
+         flowboxchild.game-card-child:hover .game-card-box { box-shadow: inset 0 0 0 1px alpha(currentColor, 0.2); }\n",
+    );
+    for (idx, (_, hex)) in GROUP_COLORS.iter().enumerate() {
+        css.push_str(&format!(
+            ".gamehub-dot-{idx} {{ background-color: {hex}; border-radius: 9999px; min-width: 10px; min-height: 10px; }}\n\
+             .gamehub-swatch-{idx} {{ background: {hex}; color: white; border-radius: 9999px; min-width: 30px; min-height: 30px; padding: 0; border: none; }}\n"
+        ));
+    }
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&css);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+fn color_index(hex: &str) -> usize {
+    GROUP_COLORS
+        .iter()
+        .position(|(_, h)| h.eq_ignore_ascii_case(hex))
+        .unwrap_or(0)
+}
+
+/// Render a crisp circular colored dot widget for a hex color like `#3584e4`.
+fn colored_dot(hex: &str, size: i32) -> gtk::Box {
+    gtk::Box::builder()
+        .width_request(size)
+        .height_request(size)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes([format!("gamehub-dot-{}", color_index(hex))])
+        .build()
+}
+
+/// Open the "New Group" dialog with a name entry and selectable colored dot swatches.
+fn show_new_group_dialog(
+    parent: &gtk::Window,
+    library: Rc<RefCell<GameLibrary>>,
+    on_created: Rc<dyn Fn()>,
+) {
+    let dialog = adw::Dialog::builder()
+        .title("New Group")
+        .content_width(380)
+        .build();
+
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::builder()
+        .title_widget(&adw::WindowTitle::new("New Group", ""))
+        .build();
+
+    let cancel_btn = gtk::Button::with_label("Cancel");
+    let dlg_cancel = dialog.clone();
+    cancel_btn.connect_clicked(move |_| dlg_cancel.force_close());
+
+    let create_btn = gtk::Button::builder()
+        .label("Create")
+        .css_classes(["suggested-action"])
+        .sensitive(false)
+        .build();
+
+    header.pack_start(&cancel_btn);
+    header.pack_end(&create_btn);
+    toolbar.add_top_bar(&header);
+
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .margin_top(16)
+        .margin_bottom(20)
+        .margin_start(16)
+        .margin_end(16)
+        .build();
+
+    let name_group = adw::PreferencesGroup::new();
+    let name_row = adw::EntryRow::builder()
+        .title("Group Name")
+        .activates_default(true)
+        .build();
+    name_group.add(&name_row);
+    body.append(&name_group);
+
+    let color_section = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .build();
+    let color_label = gtk::Label::builder()
+        .label("Color")
+        .css_classes(["heading"])
+        .halign(gtk::Align::Start)
+        .build();
+    color_section.append(&color_label);
+
+    let selected_color = Rc::new(RefCell::new(GROUP_COLORS[0].1.to_string()));
+    let swatches_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .halign(gtk::Align::Center)
+        .build();
+
+    let check_icons: Rc<RefCell<Vec<(String, gtk::Image)>>> = Rc::new(RefCell::new(Vec::new()));
+    for (idx, (label, hex)) in GROUP_COLORS.iter().enumerate() {
+        let btn = gtk::Button::builder()
+            .width_request(30)
+            .height_request(30)
+            .tooltip_text(*label)
+            .css_classes(["circular", &format!("gamehub-swatch-{}", idx)])
+            .build();
+
+        let check = gtk::Image::builder()
+            .icon_name("object-select-symbolic")
+            .pixel_size(14)
+            .visible(idx == 0)
+            .build();
+        btn.set_child(Some(&check));
+        check_icons.borrow_mut().push((hex.to_string(), check));
+
+        let hex_owned = hex.to_string();
+        let selected_cb = selected_color.clone();
+        let checks_cb = check_icons.clone();
+        btn.connect_clicked(move |_| {
+            *selected_cb.borrow_mut() = hex_owned.clone();
+            for (c_hex, icon) in checks_cb.borrow().iter() {
+                icon.set_visible(c_hex == &hex_owned);
+            }
+        });
+        swatches_box.append(&btn);
+    }
+    color_section.append(&swatches_box);
+    body.append(&color_section);
+
+    toolbar.set_content(Some(&body));
+    dialog.set_child(Some(&toolbar));
+
+    let create_sens = create_btn.clone();
+    name_row.connect_changed(move |entry| {
+        create_sens.set_sensitive(!entry.text().trim().is_empty());
+    });
+
+    let dlg_create = dialog.clone();
+    let name_entry = name_row.clone();
+    create_btn.connect_clicked(move |_| {
+        let name = name_entry.text().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let color = selected_color.borrow().clone();
+        library.borrow_mut().add_group(name, color);
+        (on_created)();
+        dlg_create.force_close();
+    });
+
+    dialog.present(Some(parent));
+    name_row.grab_focus();
+}
+
+/// Rebuild the sidebar `groups_list` from `GameLibrary`.
+fn rebuild_groups_list(groups_list: &gtk::ListBox, library: &Rc<RefCell<GameLibrary>>) {
+    while let Some(child) = groups_list.first_child() {
+        groups_list.remove(&child);
+    }
+
+    let lib = library.borrow();
+    if lib.groups().is_empty() {
+        let empty_row = gtk::ListBoxRow::builder()
+            .activatable(false)
+            .selectable(false)
+            .build();
+        let label = gtk::Label::builder()
+            .label("No groups yet")
+            .css_classes(["dim-label", "caption"])
+            .halign(gtk::Align::Start)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(14)
+            .margin_end(10)
+            .build();
+        empty_row.set_child(Some(&label));
+        groups_list.append(&empty_row);
+        return;
+    }
+
+    for group in lib.groups() {
+        let row = gtk::ListBoxRow::builder().activatable(true).build();
+        row.set_widget_name(&group.id);
+        let box_ = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(12)
+            .margin_end(10)
+            .build();
+        box_.append(&colored_dot(&group.color, 10));
+        let title = gtk::Label::builder()
+            .label(&group.name)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .build();
+        box_.append(&title);
+
+        let count = lib.group_game_count(&group.id);
+        let count_label = gtk::Label::builder()
+            .label(&count.to_string())
+            .css_classes(["dim-label", "caption"])
+            .valign(gtk::Align::Center)
+            .build();
+        box_.append(&count_label);
+
+        row.set_child(Some(&box_));
+        groups_list.append(&row);
+    }
+}
+
+/// Toggle button placed in the sidebar header (far top-left when expanded).
 /// Hidden automatically on small screens (`<= 640px`).
 fn sidebar_toggle_button(
     desktop_split: &adw::OverlaySplitView,
@@ -40,63 +268,187 @@ fn sidebar_toggle_button(
     btn
 }
 
+/// Toggle button placed in each content page's header bar so it only appears
+/// at the top-left when the desktop sidebar is collapsed/hidden.
+fn content_sidebar_toggle_button(
+    desktop_split: &adw::OverlaySplitView,
+    mobile_split: &adw::NavigationSplitView,
+) -> gtk::ToggleButton {
+    let btn = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-symbolic")
+        .tooltip_text("Toggle Sidebar (Ctrl+/)")
+        .build();
+    desktop_split
+        .bind_property("show-sidebar", &btn, "active")
+        .bidirectional()
+        .sync_create()
+        .build();
+    let update_vis = {
+        let btn = btn.clone();
+        let desktop_split = desktop_split.clone();
+        let mobile_split = mobile_split.clone();
+        move || {
+            btn.set_visible(!mobile_split.is_collapsed() && !desktop_split.shows_sidebar());
+        }
+    };
+    update_vis();
+    let uv1 = update_vis.clone();
+    desktop_split.connect_show_sidebar_notify(move |_| uv1());
+    let uv2 = update_vis;
+    mobile_split.connect_collapsed_notify(move |_| uv2());
+    btn
+}
+
 /// Wrap a page widget in its own header bar so every page in the content
 /// stack looks like a full standalone view.
-fn page_container(title: &str, widget: &impl IsA<gtk::Widget>, desktop_split: &adw::OverlaySplitView, mobile_split: &adw::NavigationSplitView,) -> adw::ToolbarView {
+fn page_container(
+    title: &str,
+    widget: &impl IsA<gtk::Widget>,
+    desktop_split: &adw::OverlaySplitView,
+    mobile_split: &adw::NavigationSplitView,
+) -> adw::ToolbarView {
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::builder()
         .title_widget(&adw::WindowTitle::new(title, ""))
         .build();
-    header.pack_start(&sidebar_toggle_button(desktop_split, mobile_split));
+    header.pack_start(&content_sidebar_toggle_button(desktop_split, mobile_split));
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(widget));
     toolbar
 }
 
-fn sidebar_page() -> (gtk::Widget, gtk::ListBox, adw::HeaderBar) {
+fn build_nav_row(name: &str, title: &str, icon: &str) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::builder().activatable(true).build();
+    row.set_widget_name(name);
+    let box_ = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(10)
+        .margin_end(10)
+        .build();
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_pixel_size(16);
+    box_.append(&image);
+    box_.append(&gtk::Label::new(Some(title)));
+    row.set_child(Some(&box_));
+    row
+}
+
+fn sidebar_page() -> (
+    gtk::Widget,
+    gtk::ListBox,
+    gtk::ListBox,
+    gtk::ListBox,
+    gtk::Button,
+    adw::HeaderBar,
+) {
     let list = gtk::ListBox::builder()
         .css_classes(["navigation-sidebar"])
         .selection_mode(gtk::SelectionMode::Single)
         .build();
 
+    let settings_list = gtk::ListBox::builder()
+        .css_classes(["navigation-sidebar"])
+        .selection_mode(gtk::SelectionMode::Single)
+        .build();
+
     for (name, title, icon) in NAV_ITEMS {
-        let row = gtk::ListBoxRow::builder().activatable(true).build();
-        row.set_widget_name(name);
-        let box_ = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(12)
-            .margin_top(6)
-            .margin_bottom(6)
-            .margin_start(10)
-            .margin_end(10)
-            .build();
-        let image = gtk::Image::from_icon_name(icon);
-        image.set_pixel_size(16);
-        box_.append(&image);
-        box_.append(&gtk::Label::new(Some(title)));
-        row.set_child(Some(&box_));
-        list.append(&row);
+        let row = build_nav_row(name, title, icon);
+        if *name == "settings" {
+            settings_list.append(&row);
+        } else {
+            list.append(&row);
+        }
     }
     list.select_row(list.first_child().and_downcast::<gtk::ListBoxRow>().as_ref());
+
+    let groups_sep = gtk::Separator::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(8)
+        .margin_bottom(6)
+        .build();
+
+    let groups_header = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .margin_start(14)
+        .margin_end(8)
+        .margin_bottom(2)
+        .build();
+    let groups_caption = gtk::Label::builder()
+        .label("GROUPS")
+        .css_classes(["dim-label", "caption", "heading"])
+        .halign(gtk::Align::Start)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
+    let add_group_btn = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .css_classes(["flat", "circular"])
+        .tooltip_text("New Group")
+        .valign(gtk::Align::Center)
+        .build();
+    groups_header.append(&groups_caption);
+    groups_header.append(&add_group_btn);
+
+    let groups_list = gtk::ListBox::builder()
+        .css_classes(["navigation-sidebar"])
+        .selection_mode(gtk::SelectionMode::Single)
+        .build();
+
+    let scroll_inner = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    scroll_inner.append(&list);
+    scroll_inner.append(&groups_sep);
+    scroll_inner.append(&groups_header);
+    scroll_inner.append(&groups_list);
 
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .vexpand(true)
-        .child(&list)
+        .child(&scroll_inner)
         .build();
+
+    let settings_sep = gtk::Separator::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(6)
+        .margin_bottom(4)
+        .build();
+
+    let sidebar_body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .vexpand(true)
+        .build();
+    sidebar_body.append(&scrolled);
+    sidebar_body.append(&settings_sep);
+    sidebar_body.append(&settings_list);
 
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::builder()
         .title_widget(&adw::WindowTitle::new("Parch Gamehub", "Linux Gaming Hub"))
         .build();
     toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&scrolled));
+    toolbar.set_content(Some(&sidebar_body));
 
-    (toolbar.upcast(), list, header)
+    (
+        toolbar.upcast(),
+        list,
+        groups_list,
+        settings_list,
+        add_group_btn,
+        header,
+    )
 }
 
 pub fn create(app: &adw::Application) -> adw::ApplicationWindow {
+    ensure_app_css();
     let content_stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
         .transition_duration(150)
@@ -104,8 +456,20 @@ pub fn create(app: &adw::Application) -> adw::ApplicationWindow {
         .vexpand(true)
         .build();
 
-    let config = std::rc::Rc::new(AppConfig::new());
-    let (sidebar, sidebar_list, sidebar_header) = sidebar_page();
+    let config = Rc::new(AppConfig::new());
+    let library = Rc::new(RefCell::new(GameLibrary::load()));
+    let (sidebar, sidebar_list, groups_list, settings_list, add_group_btn, sidebar_header) =
+        sidebar_page();
+
+    rebuild_groups_list(&groups_list, &library);
+
+    let on_groups_changed: Rc<dyn Fn()> = {
+        let gl = groups_list.clone();
+        let lib = library.clone();
+        Rc::new(move || {
+            rebuild_groups_list(&gl, &lib);
+        })
+    };
 
     // Desktop view: collapsible sidebar on big screens (> 720px)
     let desktop_split = adw::OverlaySplitView::builder()
@@ -115,7 +479,7 @@ pub fn create(app: &adw::Application) -> adw::ApplicationWindow {
         .collapsed(false)
         .build();
 
-    // Mobile view: exact original NavigationSplitView on small screens (<= 640px)
+    // Mobile view: NavigationSplitView on small screens (<= 640px)
     let mobile_sidebar_page = adw::NavigationPage::builder()
         .child(&gtk::Box::new(gtk::Orientation::Vertical, 0))
         .title("Sidebar")
@@ -129,9 +493,7 @@ pub fn create(app: &adw::Application) -> adw::ApplicationWindow {
         .content(&mobile_content_page)
         .build();
 
-    let root_stack = adw::ViewStack::builder()
-        .hhomogeneous(false)
-        .build();
+    let root_stack = adw::ViewStack::builder().hhomogeneous(false).build();
     root_stack.add_named(&desktop_split, Some("desktop"));
     root_stack.add_named(&mobile_split, Some("mobile"));
     root_stack.set_visible_child_name("desktop");
@@ -178,49 +540,143 @@ pub fn create(app: &adw::Application) -> adw::ApplicationWindow {
 
     // The Games page manages its own header bars (library + pushed detail),
     // every other page gets a generic one.
-    let (games, games_flowbox, games_add_content) =
-        pages::games::new(&sidebar_toggle_button(&desktop_split, &mobile_split));
+    let (games, games_flowbox, games_add_content, games_handle) = pages::games::new(
+        &content_sidebar_toggle_button(&desktop_split, &mobile_split),
+        library.clone(),
+        on_groups_changed.clone(),
+    );
     content_stack.add_named(&games, Some("games"));
 
+    // Place the sidebar toggle button at the far top-left corner of the sidebar header.
+    sidebar_header.pack_start(&sidebar_toggle_button(&desktop_split, &mobile_split));
+
     let dashboard = pages::dashboard::new(Some(content_stack.clone()));
-    content_stack.add_named(&page_container("Dashboard", &dashboard, &desktop_split, &mobile_split),Some("dashboard"),);
-    let (launchers, launchers_flowbox) = pages::launchers::new();
-    content_stack.add_named(&page_container("Launchers", &launchers, &desktop_split, &mobile_split),Some("launchers"),);
+    content_stack.add_named(
+        &page_container("Dashboard", &dashboard, &desktop_split, &mobile_split),
+        Some("dashboard"),
+    );
     let proton = pages::proton::new();
-    content_stack.add_named(&page_container("Proton Tools", &proton, &desktop_split, &mobile_split),Some("proton"),);
+    content_stack.add_named(
+        &page_container("Proton Tools", &proton, &desktop_split, &mobile_split),
+        Some("proton"),
+    );
     let compat = pages::compat::new();
-    content_stack.add_named(&page_container("Compatibility", &compat, &desktop_split, &mobile_split),Some("compatibility"),);
+    content_stack.add_named(
+        &page_container("Compatibility", &compat, &desktop_split, &mobile_split),
+        Some("compatibility"),
+    );
     let steam_session = pages::steam_session::new();
-    content_stack.add_named(&page_container("Steam Session", &steam_session, &desktop_split, &mobile_split),Some("steam-session"),);
+    content_stack.add_named(
+        &page_container("Steam Session", &steam_session, &desktop_split, &mobile_split),
+        Some("steam-session"),
+    );
     let tools = pages::tools::new();
-    content_stack.add_named(&page_container("Tools", &tools, &desktop_split, &mobile_split),Some("tools"),);
-    let settings = pages::settings::new();content_stack.add_named(&page_container("Settings", &settings, &desktop_split, &mobile_split),Some("settings"),);
+    content_stack.add_named(
+        &page_container("Tools", &tools, &desktop_split, &mobile_split),
+        Some("tools"),
+    );
+    let settings = pages::settings::new();
+    content_stack.add_named(
+        &page_container("Settings", &settings, &desktop_split, &mobile_split),
+        Some("settings"),
+    );
 
-    let mobile_split_for_nav = mobile_split.clone();
-    let stack_for_sidebar = content_stack.clone();
-    sidebar_list.connect_row_activated(move |_, row| {
-        stack_for_sidebar.set_visible_child_name(&row.widget_name());
-        // On narrow widths the sidebar is a pushed page — go back to content.
-        mobile_split_for_nav.set_show_content(true);
-    });
+    // --- Add Group button ------------------------------------------------------
+    {
+        let lib = library.clone();
+        let on_changed = on_groups_changed.clone();
+        let gh = games_handle.clone();
+        let on_created: Rc<dyn Fn()> = Rc::new(move || {
+            (on_changed)();
+            gh.refresh_groups();
+        });
+        add_group_btn.connect_clicked(move |btn| {
+            if let Some(window) = btn.root().and_downcast_ref::<gtk::Window>() {
+                show_new_group_dialog(window, lib.clone(), on_created.clone());
+            }
+        });
+    }
 
-    // --- Keyboard shortcuts: Ctrl+1..8 switches pages, Ctrl+/ toggles sidebar, Ctrl+W closes
+    // --- Sidebar navigation across main list, groups list, and settings list ---
+    {
+        let mobile_split_for_nav = mobile_split.clone();
+        let stack_for_sidebar = content_stack.clone();
+        let settings_unselect = settings_list.clone();
+        let groups_unselect = groups_list.clone();
+        let gh = games_handle.clone();
+        sidebar_list.connect_row_activated(move |_, row| {
+            settings_unselect.unselect_all();
+            groups_unselect.unselect_all();
+            let target = row.widget_name();
+            if target == "games" {
+                gh.set_group_filter(None);
+            }
+            stack_for_sidebar.set_visible_child_name(&target);
+            mobile_split_for_nav.set_show_content(true);
+        });
+    }
+    {
+        let mobile_split_for_nav = mobile_split.clone();
+        let stack_for_sidebar = content_stack.clone();
+        let main_unselect = sidebar_list.clone();
+        let settings_unselect = settings_list.clone();
+        let gh = games_handle.clone();
+        groups_list.connect_row_activated(move |_, row| {
+            let gid = row.widget_name().to_string();
+            if gid.is_empty() {
+                return;
+            }
+            main_unselect.unselect_all();
+            settings_unselect.unselect_all();
+            gh.set_group_filter(Some(gid));
+            stack_for_sidebar.set_visible_child_name("games");
+            mobile_split_for_nav.set_show_content(true);
+        });
+    }
+    {
+        let mobile_split_for_nav = mobile_split.clone();
+        let stack_for_sidebar = content_stack.clone();
+        let main_unselect = sidebar_list.clone();
+        let groups_unselect = groups_list.clone();
+        settings_list.connect_row_activated(move |_, row| {
+            main_unselect.unselect_all();
+            groups_unselect.unselect_all();
+            stack_for_sidebar.set_visible_child_name(&row.widget_name());
+            mobile_split_for_nav.set_show_content(true);
+        });
+    }
+
+    // --- Keyboard shortcuts: Ctrl+1..7 switches pages, Ctrl+/ toggles sidebar, Ctrl+W closes
     let actions = gio::SimpleActionGroup::new();
     for (idx, (name, _, _)) in NAV_ITEMS.iter().enumerate() {
         let action = gio::SimpleAction::new(&format!("goto-{}", name), None);
         let stack = content_stack.clone();
         let list = sidebar_list.clone();
+        let g_list = groups_list.clone();
+        let s_list = settings_list.clone();
         let mobile_cb = mobile_split.clone();
+        let gh = games_handle.clone();
         let target = name.to_string();
         action.connect_activate(move |_, _| {
+            g_list.unselect_all();
+            if target == "games" {
+                gh.set_group_filter(None);
+            }
             stack.set_visible_child_name(&target);
-            // Keep the sidebar selection in sync with the shortcut.
-            let mut child = list.first_child();
-            while let Some(widget) = child {
-                child = widget.next_sibling();
-                if let Some(row) = widget.downcast_ref::<gtk::ListBoxRow>() {
-                    if row.widget_name() == target.as_str() {
-                        list.select_row(Some(row));
+            if target == "settings" {
+                list.unselect_all();
+                if let Some(row) = s_list.first_child().and_downcast::<gtk::ListBoxRow>() {
+                    s_list.select_row(Some(&row));
+                }
+            } else {
+                s_list.unselect_all();
+                let mut child = list.first_child();
+                while let Some(widget) = child {
+                    child = widget.next_sibling();
+                    if let Some(row) = widget.downcast_ref::<gtk::ListBoxRow>() {
+                        if row.widget_name() == target.as_str() {
+                            list.select_row(Some(row));
+                        }
                     }
                 }
             }
@@ -283,7 +739,7 @@ pub fn create(app: &adw::Application) -> adw::ApplicationWindow {
         breakpoint.add_setter(&mobile_split, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(breakpoint);
     }
-   
+
     if let Ok(cond) = adw::BreakpointCondition::parse("max-width: 490px") {
         let breakpoint = adw::Breakpoint::new(cond);
         breakpoint.add_setter(&mobile_split, "collapsed", Some(&true.to_value()));
@@ -294,16 +750,6 @@ pub fn create(app: &adw::Application) -> adw::ApplicationWindow {
         );
         breakpoint.add_setter(
             &games_flowbox,
-            "max-children-per-line",
-            Some(&1u32.to_value()),
-        );
-        breakpoint.add_setter(
-            &launchers_flowbox,
-            "min-children-per-line",
-            Some(&1u32.to_value()),
-        );
-        breakpoint.add_setter(
-            &launchers_flowbox,
             "max-children-per-line",
             Some(&1u32.to_value()),
         );

@@ -2,7 +2,37 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// A user-added Windows game that runs through Proton via umu-launcher.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GameSource {
+    #[default]
+    Custom,
+    Heroic,
+    Steam,
+    Native,
+}
+
+/// Curated Adwaita dot palette for user-created game groups.
+pub const GROUP_COLORS: &[(&str, &str)] = &[
+    ("Blue", "#3584e4"),
+    ("Teal", "#2190a4"),
+    ("Green", "#3a944a"),
+    ("Yellow", "#c88800"),
+    ("Orange", "#ed5b00"),
+    ("Red", "#e62d42"),
+    ("Purple", "#9141ac"),
+    ("Pink", "#d56199"),
+];
+
+/// A user-created game collection/group displayed in the sidebar.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GameGroup {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+/// A game entry in the library (custom Proton/umu game, imported Heroic game, or Steam game).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameEntry {
     pub id: String,
@@ -21,6 +51,12 @@ pub struct GameEntry {
     pub last_played: Option<u64>,
     #[serde(default)]
     pub playtime_secs: u64,
+    #[serde(default)]
+    pub prefix_path: Option<String>,
+    #[serde(default)]
+    pub source: GameSource,
+    #[serde(default)]
+    pub group_id: Option<String>,
 }
 
 impl GameEntry {
@@ -49,6 +85,11 @@ impl GameEntry {
     }
 
     pub fn prefix_dir(&self) -> PathBuf {
+        if let Some(ref custom) = self.prefix_path {
+            if !custom.trim().is_empty() {
+                return PathBuf::from(custom);
+            }
+        }
         data_dir().join("prefixes").join(&self.id)
     }
 
@@ -64,20 +105,34 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(home).join(".local/share/gamehub")
 }
 
-/// JSON-backed store of the user's game library at ~/.local/share/gamehub/games.json.
+/// JSON-backed store of the user's game library at ~/.local/share/gamehub/games.json
+/// and groups at ~/.local/share/gamehub/groups.json.
 pub struct GameLibrary {
     games: Vec<GameEntry>,
+    groups: Vec<GameGroup>,
     path: PathBuf,
+    groups_path: PathBuf,
 }
 
 impl GameLibrary {
     pub fn load() -> Self {
-        let path = data_dir().join("games.json");
+        let dir = data_dir();
+        let path = dir.join("games.json");
+        let groups_path = dir.join("groups.json");
         let games = std::fs::read_to_string(&path)
             .ok()
             .and_then(|content| serde_json::from_str(&content).ok())
             .unwrap_or_default();
-        Self { games, path }
+        let groups = std::fs::read_to_string(&groups_path)
+            .ok()
+            .and_then(|content| serde_json::from_str(&content).ok())
+            .unwrap_or_default();
+        Self {
+            games,
+            groups,
+            path,
+            groups_path,
+        }
     }
 
     pub fn save(&self) {
@@ -90,6 +145,71 @@ impl GameLibrary {
                 let _ = std::fs::rename(&tmp, &self.path);
             }
         }
+    }
+
+    pub fn save_groups(&self) {
+        if let Some(parent) = self.groups_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = self.groups_path.with_extension("json.tmp");
+        if let Ok(content) = serde_json::to_string_pretty(&self.groups) {
+            if std::fs::write(&tmp, content).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.groups_path);
+            }
+        }
+    }
+
+    pub fn groups(&self) -> &[GameGroup] {
+        &self.groups
+    }
+
+    pub fn get_group(&self, id: &str) -> Option<&GameGroup> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    pub fn unique_group_id(&self, base: &str) -> String {
+        let base = GameEntry::slugify(base);
+        let mut id = base.clone();
+        let mut n = 2;
+        while self.groups.iter().any(|g| g.id == id) {
+            id = format!("{}-{}", base, n);
+            n += 1;
+        }
+        id
+    }
+
+    pub fn add_group(&mut self, name: String, color: String) -> GameGroup {
+        let id = self.unique_group_id(&name);
+        let group = GameGroup { id, name, color };
+        self.groups.push(group.clone());
+        self.save_groups();
+        group
+    }
+
+    pub fn remove_group(&mut self, id: &str) -> bool {
+        let Some(idx) = self.groups.iter().position(|g| g.id == id) else {
+            return false;
+        };
+        self.groups.remove(idx);
+        self.save_groups();
+        let mut changed_games = false;
+        for g in &mut self.games {
+            if g.group_id.as_deref() == Some(id) {
+                g.group_id = None;
+                changed_games = true;
+            }
+        }
+        if changed_games {
+            self.save();
+        }
+        true
+    }
+
+    pub fn group_game_count(&self, group_id: &str) -> usize {
+        self.games
+            .iter()
+            .filter(|g| g.group_id.as_deref() == Some(group_id))
+            .count()
     }
 
     pub fn games(&self) -> &[GameEntry] {
@@ -148,7 +268,9 @@ mod tests {
     fn test_unique_id() {
         let mut lib = GameLibrary {
             games: vec![],
+            groups: vec![],
             path: PathBuf::from("/tmp/never-used-games.json"),
+            groups_path: PathBuf::from("/tmp/never-used-groups.json"),
         };
         assert_eq!(lib.unique_id("My Game"), "my-game");
         lib.add(GameEntry {
@@ -162,7 +284,42 @@ mod tests {
             use_gamemode: false,
             last_played: None,
             playtime_secs: 0,
+            prefix_path: None,
+            source: GameSource::Custom,
+            group_id: None,
         });
         assert_eq!(lib.unique_id("My Game"), "my-game-2");
+    }
+
+    #[test]
+    fn test_group_lifecycle() {
+        let mut lib = GameLibrary {
+            games: vec![],
+            groups: vec![],
+            path: PathBuf::from("/tmp/never-used-games-grp.json"),
+            groups_path: PathBuf::from("/tmp/never-used-groups-grp.json"),
+        };
+        let grp = lib.add_group("RPG".into(), "#3584e4".into());
+        assert_eq!(grp.id, "rpg");
+        let grp2 = lib.add_group("RPG".into(), "#e62d42".into());
+        assert_eq!(grp2.id, "rpg-2");
+        lib.add(GameEntry {
+            id: "elden-ring".into(),
+            name: "Elden Ring".into(),
+            exe_path: String::new(),
+            workdir: None,
+            args: vec![],
+            proton_version: None,
+            steam_appid: None,
+            use_gamemode: false,
+            last_played: None,
+            playtime_secs: 0,
+            prefix_path: None,
+            source: GameSource::Custom,
+            group_id: Some(grp.id.clone()),
+        });
+        assert_eq!(lib.group_game_count(&grp.id), 1);
+        assert!(lib.remove_group(&grp.id));
+        assert_eq!(lib.get("elden-ring").unwrap().group_id, None);
     }
 }

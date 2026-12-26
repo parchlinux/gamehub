@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
-use crate::modules::game_library::GameEntry;
+use crate::modules::game_library::{GameEntry, GameSource};
 use crate::modules::launcher_manager::apply_locale;
-use crate::modules::proton_manager::{CompatTool, InstalledVersion, ProtonManager};
+use crate::modules::proton_manager::{InstalledVersion, ProtonManager};
 use crate::modules::protondb::{CheckRow, CheckVerdict, ProtonDbClient};
 
 /// Pids of running games keyed by game id (the child is its own process group
@@ -45,25 +45,47 @@ impl GameRunner {
         Self::which("winetricks")
     }
 
-    /// Only actual Proton builds (GE-Proton, Proton-CachyOS, GE-Proton-RTSP),
-    /// not DXVK/VKD3D which share the tool catalog but are not runnable targets.
-    pub fn proton_tools() -> Vec<CompatTool> {
-        ProtonManager::available_tools()
-            .into_iter()
-            .filter(|t| t.install_subdir == "compatibilitytools.d")
-            .collect()
-    }
-
     pub fn list_installed_protons() -> Vec<InstalledVersion> {
         let mut seen = Vec::new();
         let mut result = Vec::new();
-        for tool in Self::proton_tools() {
-            for inst in ProtonManager::list_installed(&tool) {
-                if seen.contains(&inst.version) {
-                    continue;
+        // Scan all Steam compatibilitytools.d directories (user, Flatpak, system-wide).
+        for dir in ProtonManager::all_compat_dirs() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_dir() || !path.join("proton").is_file() {
+                        continue;
+                    }
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if !name.is_empty() && !seen.contains(&name) {
+                        seen.push(name.clone());
+                        result.push(InstalledVersion { version: name, path });
+                    }
                 }
-                seen.push(inst.version.clone());
-                result.push(inst);
+            }
+        }
+        // Official Steam Proton builds in steamapps/common.
+        for dir in ProtonManager::steam_common_dirs() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_dir() || !path.join("proton").is_file() {
+                        continue;
+                    }
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if name.to_lowercase().starts_with("proton") && !seen.contains(&name) {
+                        seen.push(name.clone());
+                        result.push(InstalledVersion { version: name, path });
+                    }
+                }
             }
         }
         // umu's own managed builds (downloaded on first automatic launch).
@@ -88,10 +110,19 @@ impl GameRunner {
     }
 
     /// Resolve the Proton build to use: the named version if present,
-    /// otherwise the first installed build (most recently scanned).
+    /// then the user's configured default Proton from Settings,
+    /// otherwise the first installed build.
     pub fn resolve_proton(version: Option<&str>) -> Option<InstalledVersion> {
         let mut installed = Self::list_installed_protons();
-        match version {
+        let default_proton = crate::config::AppConfig::new().default_proton();
+        let preferred = version.or_else(|| {
+            if default_proton.is_empty() {
+                None
+            } else {
+                Some(default_proton.as_str())
+            }
+        });
+        match preferred {
             Some(v) => match installed.iter().position(|p| p.version == v) {
                 Some(i) => Some(installed.swap_remove(i)),
                 None => installed.into_iter().next(),
@@ -111,27 +142,45 @@ impl GameRunner {
         game: &GameEntry,
         on_exit: Box<dyn FnOnce(u64, bool) + 'static>,
     ) -> Result<(), String> {
+        if game.source == GameSource::Steam {
+            let appid = game
+                .steam_appid
+                .ok_or_else(|| "Steam game is missing its AppID".to_string())?;
+            let url = format!("steam://rungameid/{}", appid);
+            let mut cmd = if Self::which("steam") {
+                let mut c = Command::new("steam");
+                c.args(["-applaunch", &appid.to_string()]);
+                c
+            } else {
+                let mut c = Command::new("xdg-open");
+                c.arg(&url);
+                c
+            };
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            apply_locale(&mut cmd);
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("Failed to launch Steam game: {}", e))?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            on_exit(0, true);
+            return Ok(());
+        }
+
         if Self::is_running(&game.id) {
             return Err("Game is already running".to_string());
         }
-        if !Self::umu_available() {
-            return Err(
-                "umu-run was not found. Install umu-launcher (pacman -S umu-launcher) and try again."
-                    .to_string(),
-            );
-        }
-        // None means "Automatic": leave PROTONPATH unset so umu picks (and
-        // downloads, if needed) its own UMU-Proton.
-        let proton = Self::resolve_proton(game.proton_version.as_deref());
+
+        let is_native = game.source == GameSource::Native;
 
         let exe_path = PathBuf::from(&game.exe_path);
-        if !exe_path.is_file() {
+        if !is_native && !exe_path.is_file() {
             return Err(format!("Executable not found: {}", game.exe_path));
         }
-
-        let prefix_dir = game.prefix_dir();
-        std::fs::create_dir_all(&prefix_dir)
-            .map_err(|e| format!("Could not create prefix directory: {}", e))?;
+        if is_native && exe_path.to_string_lossy().trim().is_empty() {
+            return Err("Game executable is empty".to_string());
+        }
 
         let log_path = Self::log_path(&game.id);
         if let Some(parent) = log_path.parent() {
@@ -140,29 +189,73 @@ impl GameRunner {
         let log_file = std::fs::File::create(&log_path)
             .map_err(|e| format!("Could not open log file: {}", e))?;
 
-        let mut cmd = if game.use_gamemode && Self::gamemode_available() {
-            let mut c = Command::new("gamemoderun");
-            c.arg("umu-run");
+        let cfg = crate::config::AppConfig::new();
+        let use_gamemode = (game.use_gamemode || cfg.default_gamemode()) && Self::gamemode_available();
+
+        let mut cmd = if is_native {
+            let mut c = if use_gamemode {
+                let mut g = Command::new("gamemoderun");
+                g.arg(&game.exe_path);
+                g
+            } else {
+                Command::new(&game.exe_path)
+            };
+            c.args(&game.args)
+                .stdout(Stdio::from(log_file.try_clone().map_err(|e| e.to_string())?))
+                .stderr(Stdio::from(log_file))
+                .process_group(0);
+            if cfg.default_mangohud() {
+                c.env("MANGOHUD", "1");
+            }
             c
         } else {
-            Command::new("umu-run")
+            if !Self::umu_available() {
+                return Err(
+                    "umu-run was not found. Install umu-launcher (pacman -S umu-launcher) and try again."
+                        .to_string(),
+                );
+            }
+            // None means "Automatic": uses configured default Proton or umu-managed build.
+            let proton = Self::resolve_proton(game.proton_version.as_deref());
+
+            let prefix_dir = game.prefix_dir();
+            std::fs::create_dir_all(&prefix_dir)
+                .map_err(|e| format!("Could not create prefix directory: {}", e))?;
+
+            let mut c = if use_gamemode {
+                let mut g = Command::new("gamemoderun");
+                g.arg("umu-run");
+                g
+            } else {
+                Command::new("umu-run")
+            };
+            c.arg(&exe_path)
+                .args(&game.args)
+                .stdout(Stdio::from(log_file.try_clone().map_err(|e| e.to_string())?))
+                .stderr(Stdio::from(log_file))
+                .env("WINEPREFIX", &prefix_dir);
+            if let Some(ref proton) = proton {
+                c.env("PROTONPATH", &proton.path);
+            }
+            if cfg.default_mangohud() {
+                c.env("MANGOHUD", "1");
+            }
+            if cfg.enable_fsr() {
+                c.env("WINE_FULLSCREEN_FSR", "1");
+            }
+            if cfg.enable_wayland_proton() {
+                c.env("PROTON_ENABLE_WAYLAND", "1");
+            }
+            c.env(
+                "GAMEID",
+                game.steam_appid
+                    .map(|id| format!("umu-{}", id))
+                    .unwrap_or_else(|| "umu-0".to_string()),
+            )
+            .env("PROTON_VERB", "waitforexitandrun")
+            .process_group(0);
+            c
         };
-        cmd.arg(&exe_path)
-            .args(&game.args)
-            .stdout(Stdio::from(log_file.try_clone().map_err(|e| e.to_string())?))
-            .stderr(Stdio::from(log_file))
-            .env("WINEPREFIX", &prefix_dir);
-        if let Some(ref proton) = proton {
-            cmd.env("PROTONPATH", &proton.path);
-        }
-        cmd.env(
-            "GAMEID",
-            game.steam_appid
-                .map(|id| format!("umu-{}", id))
-                .unwrap_or_else(|| "umu-0".to_string()),
-        )
-        .env("PROTON_VERB", "waitforexitandrun")
-        .process_group(0);
 
         match game.workdir.as_deref().map(PathBuf::from) {
             Some(dir) if dir.is_dir() => {
@@ -178,7 +271,13 @@ impl GameRunner {
 
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("Failed to start umu-run: {}", e))?;
+            .map_err(|e| {
+                if is_native {
+                    format!("Failed to start game: {}", e)
+                } else {
+                    format!("Failed to start umu-run: {}", e)
+                }
+            })?;
         let pid = child.id() as i32;
         running_registry()
             .lock()
@@ -394,6 +493,9 @@ mod tests {
             use_gamemode: false,
             last_played: None,
             playtime_secs: 0,
+            prefix_path: None,
+            source: GameSource::Custom,
+            group_id: None,
         };
         let rows = GameRunner::run_preflight(&game);
         let exe_row = rows.iter().find(|r| r.item == "Game executable").unwrap();

@@ -3,7 +3,7 @@ use adw::prelude::*;
 use super::{
     ensure_meta, format_last_played, format_playtime, now_secs, tier_badge, toast, State,
 };
-use crate::modules::game_library::GameEntry;
+use crate::modules::game_library::{GameEntry, GameSource};
 use crate::modules::game_runner::GameRunner;
 use crate::modules::pacman::PacmanManager;
 use crate::modules::protondb::CheckVerdict;
@@ -61,7 +61,9 @@ fn build_detail_page(state: &State, game: &GameEntry) -> gtk::ScrolledWindow {
 
     content.append(&build_header_card(state, game));
     content.append(&build_launch_group(state, game));
-    content.append(&build_checks_group(state, game));
+    if matches!(game.source, GameSource::Custom | GameSource::Heroic) {
+        content.append(&build_checks_group(state, game));
+    }
     content.append(&build_manage_group(state, game));
 
     clamp.set_child(Some(&content));
@@ -78,6 +80,7 @@ fn build_header_card(state: &State, game: &GameEntry) -> gtk::Box {
         .orientation(gtk::Orientation::Vertical)
         .spacing(0)
         .css_classes(["card"])
+        .overflow(gtk::Overflow::Hidden)
         .build();
 
     if let Some(path) = game
@@ -87,7 +90,7 @@ fn build_header_card(state: &State, game: &GameEntry) -> gtk::Box {
         let pic = gtk::Picture::for_filename(path);
         pic.set_content_fit(gtk::ContentFit::Cover);
         pic.set_can_shrink(true);
-        pic.set_size_request(-1, 200);
+        pic.set_size_request(-1, 220);
         pic.set_hexpand(true);
         card.append(&pic);
     }
@@ -181,17 +184,24 @@ fn build_header_card(state: &State, game: &GameEntry) -> gtk::Box {
 fn build_launch_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup {
     let launch_group = adw::PreferencesGroup::builder()
         .title("Launch")
-        .description("Runs through Proton via umu-launcher")
+        .description(match game.source {
+            GameSource::Steam => "Launches directly through Steam",
+            GameSource::Native => "Runs natively on Linux",
+            GameSource::Custom | GameSource::Heroic => "Runs through Proton via umu-launcher",
+        })
         .build();
 
     let action_row = adw::ActionRow::new();
     if GameRunner::is_running(&game.id) {
+        action_row.set_title("Game is running");
+        action_row.set_subtitle("Use Force Stop if the process becomes unresponsive");
+
         let running_pill = gtk::Label::builder()
             .label("● Running")
             .css_classes(["success", "pill", "heading"])
             .valign(gtk::Align::Center)
             .build();
-        action_row.add_prefix(&running_pill);
+        action_row.add_suffix(&running_pill);
 
         let stop_btn = gtk::Button::builder()
             .label("Force Stop")
@@ -212,6 +222,26 @@ fn build_launch_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
         }
         action_row.add_suffix(&stop_btn);
     } else {
+        let sub_text = match game.source {
+            GameSource::Steam => "Steam (one-click launch)".to_string(),
+            GameSource::Native => {
+                if game.args.is_empty() {
+                    "Native Linux".to_string()
+                } else {
+                    format!("Native Linux • {}", game.args.join(" "))
+                }
+            }
+            GameSource::Custom | GameSource::Heroic => {
+                let proton_label = game
+                    .proton_version
+                    .clone()
+                    .unwrap_or_else(|| "Automatic".to_string());
+                format!("Proton: {}", proton_label)
+            }
+        };
+        action_row.set_title("Ready to play");
+        action_row.set_subtitle(&sub_text);
+
         let launch_btn = gtk::Button::builder()
             .css_classes(["suggested-action", "pill"])
             .valign(gtk::Align::Center)
@@ -219,7 +249,7 @@ fn build_launch_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
         launch_btn.set_child(Some(
             &adw::ButtonContent::builder()
                 .icon_name("media-playback-start-symbolic")
-                .label("Launch")
+                .label("Play")
                 .build(),
         ));
         {
@@ -307,23 +337,27 @@ fn build_manage_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
         .css_classes(["boxed-list"])
         .build();
 
-    // Run Winetricks
-    let winetricks_row = adw::ActionRow::builder()
-        .title("Run Winetricks")
-        .subtitle("Install Windows components (vcrun, dotnet, d3d…) into this game's prefix")
-        .activatable(true)
-        .build();
-    winetricks_row.add_prefix(&gtk::Image::from_icon_name("package-x-generic-symbolic"));
-    {
-        let state = state.clone();
-        let game = game.clone();
-        winetricks_row.connect_activated(move |row| {
-            if let Some(window) = row.root().and_downcast_ref::<gtk::Window>() {
-                run_winetricks(&state, window, &game);
-            }
-        });
+    let uses_wine = matches!(game.source, GameSource::Custom | GameSource::Heroic);
+
+    // Run Winetricks (Wine/Proton games only)
+    if uses_wine {
+        let winetricks_row = adw::ActionRow::builder()
+            .title("Run Winetricks")
+            .subtitle("Install Windows components (vcrun, dotnet, d3d…) into this game's prefix")
+            .activatable(true)
+            .build();
+        winetricks_row.add_prefix(&gtk::Image::from_icon_name("package-x-generic-symbolic"));
+        {
+            let state = state.clone();
+            let game = game.clone();
+            winetricks_row.connect_activated(move |row| {
+                if let Some(window) = row.root().and_downcast_ref::<gtk::Window>() {
+                    run_winetricks(&state, window, &game);
+                }
+            });
+        }
+        manage_list.append(&winetricks_row);
     }
-    manage_list.append(&winetricks_row);
 
     // View log
     let log_row = adw::ActionRow::builder()
@@ -368,23 +402,30 @@ fn build_manage_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
     }
     manage_list.append(&game_folder_row);
 
-    // Open prefix
-    let prefix_row = adw::ActionRow::builder()
-        .title("Open Wine Prefix")
-        .subtitle(game.prefix_dir().to_string_lossy().to_string())
-        .subtitle_lines(0)
-        .activatable(true)
-        .build();
-    prefix_row.add_prefix(&gtk::Image::from_icon_name("folder-templates-symbolic"));
-    {
-        let prefix = game.prefix_dir();
-        prefix_row.connect_activated(move |_| {
-            let _ = std::process::Command::new("xdg-open")
-                .arg(prefix.to_string_lossy().to_string())
-                .spawn();
-        });
+    // Open prefix (Wine/Proton games only)
+    if uses_wine {
+        let prefix_title = if game.prefix_path.is_some() {
+            "Open Linked Wine Prefix (not copied)"
+        } else {
+            "Open Wine Prefix"
+        };
+        let prefix_row = adw::ActionRow::builder()
+            .title(prefix_title)
+            .subtitle(game.prefix_dir().to_string_lossy().to_string())
+            .subtitle_lines(0)
+            .activatable(true)
+            .build();
+        prefix_row.add_prefix(&gtk::Image::from_icon_name("folder-templates-symbolic"));
+        {
+            let prefix = game.prefix_dir();
+            prefix_row.connect_activated(move |_| {
+                let _ = std::process::Command::new("xdg-open")
+                    .arg(prefix.to_string_lossy().to_string())
+                    .spawn();
+            });
+        }
+        manage_list.append(&prefix_row);
     }
-    manage_list.append(&prefix_row);
 
     // Edit
     let edit_row = adw::ActionRow::builder()
@@ -457,7 +498,8 @@ pub(super) fn open_edit_dialog(
                 state_clone.covers.borrow_mut().remove(&appid);
             }
 
-            // 2. Call the original on_saved closure that was passed into this function
+            // 2. Refresh sidebar group counts and call the original on_saved closure
+            (state_clone.on_groups_changed)();
             on_saved(entry);
         }),
     );
@@ -486,7 +528,7 @@ fn kick_preflight(state: &State, game: GameEntry) {
 }
 
 /// Preflight in the background, then launch or surface the failures.
-fn launch_game(state: State, game: GameEntry) {
+pub(super) fn launch_game(state: State, game: GameEntry) {
     let (tx, rx) = std::sync::mpsc::channel::<Vec<crate::modules::protondb::CheckRow>>();
     let game_for_thread = game.clone();
     std::thread::spawn(move || {

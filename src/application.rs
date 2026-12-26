@@ -6,7 +6,13 @@ use crate::window;
 pub fn run() {
     let _ = adw::init();
     let style_manager = adw::StyleManager::default();
-    style_manager.set_color_scheme(adw::ColorScheme::Default);
+    let cfg = crate::config::AppConfig::new();
+    let scheme = match cfg.color_scheme().as_str() {
+        "dark" => adw::ColorScheme::ForceDark,
+        "light" => adw::ColorScheme::ForceLight,
+        _ => adw::ColorScheme::Default,
+    };
+    style_manager.set_color_scheme(scheme);
 
     let app = adw::Application::builder()
         .application_id("com.parchlinux.gamehub")
@@ -125,38 +131,32 @@ fn show_shortcuts(app: &adw::Application) {
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
-                <property name="title">Launchers</property>
+                <property name="title">Proton Tools</property>
                 <property name="accelerator">&lt;primary&gt;3</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
-                <property name="title">Proton Tools</property>
+                <property name="title">Compatibility</property>
                 <property name="accelerator">&lt;primary&gt;4</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
-                <property name="title">Compatibility</property>
+                <property name="title">Steam Session</property>
                 <property name="accelerator">&lt;primary&gt;5</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
-                <property name="title">Steam Session</property>
+                <property name="title">Tools</property>
                 <property name="accelerator">&lt;primary&gt;6</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
-                <property name="title">Tools</property>
-                <property name="accelerator">&lt;primary&gt;7</property>
-              </object>
-            </child>
-            <child>
-              <object class="GtkShortcutsShortcut">
                 <property name="title">Settings</property>
-                <property name="accelerator">&lt;primary&gt;8</property>
+                <property name="accelerator">&lt;primary&gt;7</property>
               </object>
             </child>
           </object>

@@ -308,7 +308,7 @@ fn create_search_result_row(info: &GameFullData) -> adw::ActionRow {
         pic.set_css_classes(&["rounded"]);
         row.add_prefix(&pic);
     } else {
-        let icon = gtk::Image::from_icon_name("applications-games");
+        let icon = gtk::Image::from_icon_name("applications-games-symbolic");
         icon.set_pixel_size(36);
         row.add_prefix(&icon);
     }

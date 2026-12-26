@@ -90,11 +90,11 @@ fn populate_scan_results(
         let path_str = path.to_string_lossy().to_string();
         let form = form.clone();
         row.connect_activated(move |_| {
-            form.exe_label.set_label(&path_str);
+            form.exe_row.set_subtitle(&path_str);
             *form.exe_path.borrow_mut() = path_str.clone();
             if let Some(parent_dir) = Path::new(&path_str).parent() {
                 let dir_str = parent_dir.to_string_lossy().to_string();
-                form.workdir_label.set_label(&dir_str);
+                form.workdir_row.set_subtitle(&dir_str);
                 *form.workdir.borrow_mut() = Some(dir_str);
             }
             if form.name_row.text().trim().is_empty() {

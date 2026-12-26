@@ -191,10 +191,10 @@ fn create_tool_category_group<F: Fn() + Clone + 'static>(
             .build();
 
         let icon_name = match tool.category {
-            ToolCategory::DriverKernel => "preferences-system",
-            ToolCategory::WineCompatibility => "application-x-executable",
-            ToolCategory::Performance => "emblem-system",
-            _ => "applications-utilities",
+            ToolCategory::DriverKernel => "preferences-system-symbolic",
+            ToolCategory::WineCompatibility => "application-x-executable-symbolic",
+            ToolCategory::Performance => "emblem-system-symbolic",
+            _ => "applications-utilities-symbolic",
         };
         row.add_prefix(&gtk::Image::from_icon_name(icon_name));
 
@@ -327,27 +327,29 @@ fn create_chaotic_group(manager: &ToolManager) -> adw::PreferencesGroup {
         .title("Chaotic AUR Repository")
         .subtitle(if installed { "Installed" } else { "Not installed" })
         .build();
-    row.add_prefix(&gtk::Image::from_icon_name("package"));
+    row.add_prefix(&gtk::Image::from_icon_name("package-x-generic-symbolic"));
 
     if !installed {
-        let open_btn = gtk::Button::builder()
-            .label("Open Parch Repository Manager")
-            .valign(gtk::Align::Center)
-            .css_classes(["suggested-action"])
-            .tooltip_text("Launch Parch Repository Manager (mirrorman) to enable Chaotic AUR")
-            .build();
-        open_btn.connect_clicked(move |_| {
-            let mut child = std::process::Command::new("mirrorman");
-            child.stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            apply_locale(&mut child);
-            if let Ok(mut c) = child.spawn() {
-                std::thread::spawn(move || {
-                    let _ = c.wait();
-                });
-            }
-        });
-        row.add_suffix(&open_btn);
+        if crate::modules::system_info::SystemInfo::new().check_mirrorman() {
+            let open_btn = gtk::Button::builder()
+                .label("Open Parch Repository Manager")
+                .valign(gtk::Align::Center)
+                .css_classes(["suggested-action"])
+                .tooltip_text("Launch Parch Repository Manager (mirrorman) to enable Chaotic AUR")
+                .build();
+            open_btn.connect_clicked(move |_| {
+                let mut child = std::process::Command::new("mirrorman");
+                child.stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                apply_locale(&mut child);
+                if let Ok(mut c) = child.spawn() {
+                    std::thread::spawn(move || {
+                        let _ = c.wait();
+                    });
+                }
+            });
+            row.add_suffix(&open_btn);
+        }
     } else {
         let status_icon = gtk::Image::from_icon_name("emblem-ok-symbolic");
         status_icon.set_valign(gtk::Align::Center);

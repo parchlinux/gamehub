@@ -41,11 +41,22 @@ pub fn prompt_chaotic_aur(parent: &gtk::Window, item_name: &str) {
     header_box.append(&title_label);
     vbox.append(&header_box);
 
-    let message_label = gtk::Label::builder()
-        .label(format!(
+    let has_mirrorman = crate::modules::system_info::SystemInfo::new().check_mirrorman();
+
+    let message = if has_mirrorman {
+        format!(
             "<b>{}</b> is provided by the <b>Chaotic-AUR</b> repository.\n\nPlease enable Chaotic-AUR using Parch Repository Manager (mirrorman) before installing this package.",
             glib::markup_escape_text(item_name)
-        ))
+        )
+    } else {
+        format!(
+            "<b>{}</b> is provided by the <b>Chaotic-AUR</b> repository.\n\nPlease enable Chaotic-AUR before installing this package.",
+            glib::markup_escape_text(item_name)
+        )
+    };
+
+    let message_label = gtk::Label::builder()
+        .label(message)
         .use_markup(true)
         .wrap(true)
         .halign(gtk::Align::Start)
@@ -60,7 +71,7 @@ pub fn prompt_chaotic_aur(parent: &gtk::Window, item_name: &str) {
         .build();
 
     let cancel_btn = gtk::Button::builder()
-        .label("Cancel")
+        .label(if has_mirrorman { "Cancel" } else { "Close" })
         .css_classes(["flat"])
         .build();
     let dlg_cancel = dialog.clone();
@@ -68,25 +79,27 @@ pub fn prompt_chaotic_aur(parent: &gtk::Window, item_name: &str) {
         dlg_cancel.close();
     });
 
-    let open_btn = gtk::Button::builder()
-        .label("Open Repository Manager")
-        .css_classes(["suggested-action", "pill"])
-        .build();
-    let dlg_open = dialog.clone();
-    open_btn.connect_clicked(move |_| {
-        let mut child = std::process::Command::new("mirrorman");
-        child.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        apply_locale(&mut child);
-        if let Ok(mut c) = child.spawn() {
-            std::thread::spawn(move || {
-                let _ = c.wait();
-            });
-        }
-        dlg_open.close();
-    });
-
     btn_box.append(&cancel_btn);
-    btn_box.append(&open_btn);
+
+    if has_mirrorman {
+        let open_btn = gtk::Button::builder()
+            .label("Open Repository Manager")
+            .css_classes(["suggested-action", "pill"])
+            .build();
+        let dlg_open = dialog.clone();
+        open_btn.connect_clicked(move |_| {
+            let mut child = std::process::Command::new("mirrorman");
+            child.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            apply_locale(&mut child);
+            if let Ok(mut c) = child.spawn() {
+                std::thread::spawn(move || {
+                    let _ = c.wait();
+                });
+            }
+            dlg_open.close();
+        });
+        btn_box.append(&open_btn);
+    }
     vbox.append(&btn_box);
 
     dialog.set_content(Some(&vbox));

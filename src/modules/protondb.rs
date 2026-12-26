@@ -173,30 +173,69 @@ impl ProtonDbClient {
         })
     }
 
-    pub fn get_cover_image(appid: u64) -> Option<PathBuf> {
-        let cover_path = Self::cache_dir().join("covers").join(format!("{}.jpg", appid));
-        if cover_path.exists() {
-            return Some(cover_path);
-        }
-
-        // Try Steam header image (460x215)
-        let url = format!(
-            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{}/header.jpg",
-            appid
-        );
-        let resp = ureq::get(&url)
+    fn download_to(url: &str, dest: &PathBuf) -> bool {
+        let Ok(resp) = ureq::get(url)
             .set("User-Agent", USER_AGENT)
             .timeout(Duration::from_secs(10))
             .call()
-            .ok()?;
+        else {
+            return false;
+        };
+        if resp.status() != 200 {
+            return false;
+        }
+        let mut bytes = Vec::new();
+        resp.into_reader().read_to_end(&mut bytes).is_ok()
+            && !bytes.is_empty()
+            && fs::write(dest, bytes).is_ok()
+    }
 
-        if resp.status() == 200 {
-            let mut bytes = Vec::new();
-            if resp.into_reader().read_to_end(&mut bytes).is_ok()
-                && fs::write(&cover_path, bytes).is_ok()
-            {
-                return Some(cover_path);
+    pub fn get_cover_image(appid: u64) -> Option<PathBuf> {
+        let cover_path = Self::cache_dir().join("covers").join(format!("{}.jpg", appid));
+        if cover_path.exists()
+            && fs::metadata(&cover_path).map(|m| m.len() > 0).unwrap_or(false)
+        {
+            return Some(cover_path);
+        }
+
+        // Fast path: legacy Steam header URL (460x215)
+        let legacy_url = format!(
+            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{}/header.jpg",
+            appid
+        );
+        if Self::download_to(&legacy_url, &cover_path) {
+            return Some(cover_path);
+        }
+
+        // Modern Steam games use content-hashed asset URLs exposed via appdetails.
+        let appdetails_url = format!(
+            "https://store.steampowered.com/api/appdetails?appids={}",
+            appid
+        );
+        let cache_name = format!("appdetails_{}.json", appid);
+        let json = Self::read_cached_json(&cache_name, Duration::from_secs(24 * 3600)).or_else(|| {
+            let resp = ureq::get(&appdetails_url)
+                .set("User-Agent", USER_AGENT)
+                .timeout(Duration::from_secs(10))
+                .call()
+                .ok()?;
+            if resp.status() != 200 {
+                return None;
             }
+            let text = resp.into_string().ok()?;
+            let val: Value = serde_json::from_str(&text).ok()?;
+            Self::write_cached_json(&cache_name, &text);
+            Some(val)
+        })?;
+
+        let header_url = json
+            .get(appid.to_string())
+            .and_then(|entry| entry.get("data"))
+            .and_then(|data| data.get("header_image"))
+            .and_then(|v| v.as_str())?;
+
+        if Self::download_to(header_url, &cover_path) {
+            return Some(cover_path);
         }
         None
     }

@@ -36,5 +36,40 @@
       <summary>Show sidebar</summary>
       <description>Whether the navigation sidebar is expanded on wide screens</description>
     </key>
+    <key name="default-proton" type="s">
+      <default>""</default>
+      <summary>Default Proton version</summary>
+      <description>Default Proton build used for games set to Automatic (empty means umu-managed)</description>
+    </key>
+    <key name="default-gamemode" type="b">
+      <default>false</default>
+      <summary>Enable GameMode by default</summary>
+      <description>Run Proton and native Linux games with GameMode by default</description>
+    </key>
+    <key name="default-mangohud" type="b">
+      <default>false</default>
+      <summary>Enable MangoHud overlay</summary>
+      <description>Pass MANGOHUD=1 when launching games</description>
+    </key>
+    <key name="enable-fsr" type="b">
+      <default>false</default>
+      <summary>Enable Proton FSR upscaling</summary>
+      <description>Pass WINE_FULLSCREEN_FSR=1 when launching Proton games</description>
+    </key>
+    <key name="enable-wayland-proton" type="b">
+      <default>false</default>
+      <summary>Prefer native Wayland in Proton</summary>
+      <description>Pass PROTON_ENABLE_WAYLAND=1 when launching Proton games</description>
+    </key>
+    <key name="color-scheme" type="s">
+      <default>"default"</default>
+      <summary>Color scheme</summary>
+      <description>Application theme preference: default, dark, or light</description>
+    </key>
+    <key name="auto-import-games" type="b">
+      <default>true</default>
+      <summary>Auto-import installed games</summary>
+      <description>Automatically scan for Steam, Heroic, and native Linux games on startup</description>
+    </key>
   </schema>
 </schemalist>

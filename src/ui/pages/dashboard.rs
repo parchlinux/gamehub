@@ -1,17 +1,9 @@
-use std::path::PathBuf;
-
 use adw::prelude::*;
 use gtk::glib;
 
 use crate::config::AppConfig;
 use crate::modules::launcher_manager::apply_locale;
-use crate::modules::system_info::{InstalledLauncher, SystemInfo, SystemStatus};
-
-fn cached_icon_path(id: &str) -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok()?;
-    let path = PathBuf::from(home).join(format!(".local/share/gamehub/icons/{}.png", id));
-    if path.exists() { Some(path) } else { None }
-}
+use crate::modules::system_info::{SystemInfo, SystemStatus};
 
 pub fn new(view_stack: Option<gtk::Stack>) -> gtk::Box {
     let system_info = SystemInfo::new();
@@ -80,12 +72,13 @@ pub fn new(view_stack: Option<gtk::Stack>) -> gtk::Box {
         .title("Linux Kernel")
         .subtitle("Detecting...")
         .build();
-    kernel_row.add_prefix(&gtk::Image::from_icon_name("computer"));
+    kernel_row.add_prefix(&gtk::Image::from_icon_name("computer-symbolic"));
     let kernel_btn = gtk::Button::builder()
         .label("Kernel Manager")
         .css_classes(["flat", "compact"])
         .valign(gtk::Align::Center)
         .tooltip_text("Open Parch Kernel Manager")
+        .visible(false)
         .build();
     kernel_btn.connect_clicked(|_| {
         let mut child = std::process::Command::new("parch-kernel-manager");
@@ -102,43 +95,64 @@ pub fn new(view_stack: Option<gtk::Stack>) -> gtk::Box {
         .title("Graphics Card")
         .subtitle("Detecting...")
         .build();
-    gpu_row.add_prefix(&gtk::Image::from_icon_name("video-display"));
+    gpu_row.add_prefix(&gtk::Image::from_icon_name("video-display-symbolic"));
     status_group.add(&gpu_row);
 
     let driver_row = adw::ActionRow::builder()
         .title("Graphics Driver")
         .subtitle("Detecting...")
         .build();
-    driver_row.add_prefix(&gtk::Image::from_icon_name("preferences-system"));
-    let driver_btn = gtk::Button::builder()
-        .label("Driver Manager")
+    driver_row.add_prefix(&gtk::Image::from_icon_name("preferences-system-symbolic"));
+    let pastor_btn = gtk::Button::builder()
+        .label("Pastor")
         .css_classes(["flat", "compact"])
         .valign(gtk::Align::Center)
-        .tooltip_text("Open Parch Driver Manager")
+        .tooltip_text("Open Pastor")
+        .visible(false)
         .build();
-    driver_btn.connect_clicked(|_| {
-        let mut child = std::process::Command::new("parch-driver-manager");
+    pastor_btn.connect_clicked(|_| {
+        let mut child = std::process::Command::new("pastor");
         child.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         apply_locale(&mut child);
         if let Ok(mut c) = child.spawn() {
             std::thread::spawn(move || { let _ = c.wait(); });
         }
     });
-    driver_row.add_suffix(&driver_btn);
+    driver_row.add_suffix(&pastor_btn);
     status_group.add(&driver_row);
 
     let vulkan_row = adw::ActionRow::builder()
         .title("Vulkan Support")
         .subtitle("Checking...")
         .build();
-    vulkan_row.add_prefix(&gtk::Image::from_icon_name("video-display"));
+    vulkan_row.add_prefix(&gtk::Image::from_icon_name("video-display-symbolic"));
     status_group.add(&vulkan_row);
 
     let chaotic_row = adw::ActionRow::builder()
         .title("Chaotic AUR")
         .subtitle("Checking...")
         .build();
-    chaotic_row.add_prefix(&gtk::Image::from_icon_name("package"));
+    chaotic_row.add_prefix(&gtk::Image::from_icon_name("package-x-generic-symbolic"));
+    let mirrorman_btn = gtk::Button::builder()
+        .label("Repository Manager")
+        .css_classes(["flat", "compact"])
+        .valign(gtk::Align::Center)
+        .tooltip_text("Open Parch Repository Manager (mirrorman)")
+        .visible(false)
+        .build();
+    mirrorman_btn.connect_clicked(|_| {
+        let mut child = std::process::Command::new("mirrorman");
+        child
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        apply_locale(&mut child);
+        if let Ok(mut c) = child.spawn() {
+            std::thread::spawn(move || {
+                let _ = c.wait();
+            });
+        }
+    });
+    chaotic_row.add_suffix(&mirrorman_btn);
     status_group.add(&chaotic_row);
 
     content.append(&status_group);
@@ -154,7 +168,7 @@ pub fn new(view_stack: Option<gtk::Stack>) -> gtk::Box {
         .activatable(true)
         .build();
     games_row.add_prefix(&gtk::Image::from_icon_name("applications-games-symbolic"));
-    games_row.add_suffix(&gtk::Image::from_icon_name("go-next"));
+    games_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     if let Some(ref vs) = view_stack {
         let vs_games = vs.clone();
         games_row.connect_activated(move |_| {
@@ -163,28 +177,13 @@ pub fn new(view_stack: Option<gtk::Stack>) -> gtk::Box {
     }
     quick_group.add(&games_row);
 
-    let install_row = adw::ActionRow::builder()
-        .title("Install Game Launchers")
-        .subtitle("Steam, Lutris, Heroic, RetroArch, Prism and more")
-        .activatable(true)
-        .build();
-    install_row.add_prefix(&gtk::Image::from_icon_name("list-add"));
-    install_row.add_suffix(&gtk::Image::from_icon_name("go-next"));
-    if let Some(ref vs) = view_stack {
-        let vs_install = vs.clone();
-        install_row.connect_activated(move |_| {
-            vs_install.set_visible_child_name("launchers");
-        });
-    }
-    quick_group.add(&install_row);
-
     let protondb_row = adw::ActionRow::builder()
         .title("ProtonDB Compatibility Check")
         .subtitle("Check game compatibility and verify system requirements")
         .activatable(true)
         .build();
     protondb_row.add_prefix(&gtk::Image::from_icon_name("emblem-ok-symbolic"));
-    protondb_row.add_suffix(&gtk::Image::from_icon_name("go-next"));
+    protondb_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     if let Some(ref vs) = view_stack {
         let vs_proton = vs.clone();
         protondb_row.connect_activated(move |_| {
@@ -197,9 +196,10 @@ pub fn new(view_stack: Option<gtk::Stack>) -> gtk::Box {
         .title("Parch Kernel Manager")
         .subtitle("Install and switch gaming kernels (Zen, CachyOS)")
         .activatable(true)
+        .visible(false)
         .build();
-    kernel_quick_row.add_prefix(&gtk::Image::from_icon_name("computer"));
-    kernel_quick_row.add_suffix(&gtk::Image::from_icon_name("go-next"));
+    kernel_quick_row.add_prefix(&gtk::Image::from_icon_name("computer-symbolic"));
+    kernel_quick_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     kernel_quick_row.connect_activated(move |_| {
         let mut child = std::process::Command::new("parch-kernel-manager");
         child.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -210,30 +210,53 @@ pub fn new(view_stack: Option<gtk::Stack>) -> gtk::Box {
     });
     quick_group.add(&kernel_quick_row);
 
-    let driver_quick_row = adw::ActionRow::builder()
-        .title("Parch Driver Manager")
-        .subtitle("Detect and configure GPU drivers (RADV, AMDVLK, NVIDIA)")
+    let pastor_quick_row = adw::ActionRow::builder()
+        .title("Pastor")
+        .subtitle("Open Parch software center to manage drivers and apps")
         .activatable(true)
+        .visible(false)
         .build();
-    driver_quick_row.add_prefix(&gtk::Image::from_icon_name("preferences-system"));
-    driver_quick_row.add_suffix(&gtk::Image::from_icon_name("go-next"));
-    driver_quick_row.connect_activated(move |_| {
-        let mut child = std::process::Command::new("parch-driver-manager");
+    pastor_quick_row.add_prefix(&gtk::Image::from_icon_name("preferences-system-symbolic"));
+    pastor_quick_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    pastor_quick_row.connect_activated(move |_| {
+        let mut child = std::process::Command::new("pastor");
         child.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         apply_locale(&mut child);
         if let Ok(mut c) = child.spawn() {
             std::thread::spawn(move || { let _ = c.wait(); });
         }
     });
-    quick_group.add(&driver_quick_row);
+    quick_group.add(&pastor_quick_row);
+
+    let mirrorman_quick_row = adw::ActionRow::builder()
+        .title("Parch Repository Manager")
+        .subtitle("Manage mirrors and enable Chaotic-AUR repositories")
+        .activatable(true)
+        .visible(false)
+        .build();
+    mirrorman_quick_row.add_prefix(&gtk::Image::from_icon_name("package-x-generic-symbolic"));
+    mirrorman_quick_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    mirrorman_quick_row.connect_activated(move |_| {
+        let mut child = std::process::Command::new("mirrorman");
+        child
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        apply_locale(&mut child);
+        if let Ok(mut c) = child.spawn() {
+            std::thread::spawn(move || {
+                let _ = c.wait();
+            });
+        }
+    });
+    quick_group.add(&mirrorman_quick_row);
 
     let optimize_row = adw::ActionRow::builder()
         .title("Gaming Optimizations and Tools")
         .subtitle("Configure GameMode, MangoHud, CoreCtrl, and tools")
         .activatable(true)
         .build();
-    optimize_row.add_prefix(&gtk::Image::from_icon_name("emblem-system"));
-    optimize_row.add_suffix(&gtk::Image::from_icon_name("go-next"));
+    optimize_row.add_prefix(&gtk::Image::from_icon_name("emblem-system-symbolic"));
+    optimize_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     if let Some(ref vs) = view_stack {
         let vs_opt = vs.clone();
         optimize_row.connect_activated(move |_| {
@@ -244,48 +267,31 @@ pub fn new(view_stack: Option<gtk::Stack>) -> gtk::Box {
 
     content.append(&quick_group);
 
-    // Installed Launchers Group
-    let launchers_group = adw::PreferencesGroup::builder()
-        .title("Installed Launchers")
-        .build();
-
-    let launchers_status = adw::StatusPage::builder()
-        .icon_name("applications-games")
-        .title("Checking installed launchers...")
-        .description("Please wait")
-        .build();
-    launchers_group.add(&launchers_status);
-
-    let launchers_box = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .visible(false)
-        .build();
-    launchers_group.add(&launchers_box);
-
-    content.append(&launchers_group);
-
     clamp.set_child(Some(&content));
     scroll.set_child(Some(&clamp));
     toast_overlay.set_child(Some(&scroll));
 
     // Load system info asynchronously using channel
-    let toast_overlay_clone = toast_overlay.clone();
-    let (tx, rx) = std::sync::mpsc::channel::<(SystemStatus, Vec<InstalledLauncher>)>();
+    let (tx, rx) = std::sync::mpsc::channel::<SystemStatus>();
 
     std::thread::spawn(move || {
         let status = system_info.gather_all();
-        let launchers = system_info.get_installed_launchers();
-        let _ = tx.send((status, launchers));
+        let _ = tx.send(status);
     });
 
     glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-        let Ok((status, launchers)) = rx.try_recv() else {
+        let Ok(status) = rx.try_recv() else {
             return glib::ControlFlow::Continue;
         };
         kernel_row.set_subtitle(&status.kernel);
         gpu_row.set_subtitle(&status.gpu);
         driver_row.set_subtitle(&status.driver);
+        kernel_btn.set_visible(status.kernel_manager_installed);
+        kernel_quick_row.set_visible(status.kernel_manager_installed);
+        pastor_btn.set_visible(status.pastor_installed);
+        pastor_quick_row.set_visible(status.pastor_installed);
+        mirrorman_btn.set_visible(status.mirrorman_installed);
+        mirrorman_quick_row.set_visible(status.mirrorman_installed);
 
         if status.vulkan_supported {
             vulkan_row.set_subtitle("Available");
@@ -297,70 +303,6 @@ pub fn new(view_stack: Option<gtk::Stack>) -> gtk::Box {
             chaotic_row.set_subtitle("Installed");
         } else {
             chaotic_row.set_subtitle("Not installed");
-        }
-
-        launchers_status.set_visible(false);
-        launchers_box.set_visible(true);
-
-        if launchers.is_empty() {
-            let empty_row = adw::ActionRow::builder()
-                .title("No launchers installed")
-                .subtitle("Install some from the Launchers page")
-                .build();
-            launchers_box.append(&empty_row);
-        } else {
-            for launcher in launchers {
-                let name = launcher.name.unwrap_or_else(|| "Unknown".to_string());
-                let cmd = launcher.command.clone();
-
-                let prefix_icon: gtk::Widget = if let Some(path) = cached_icon_path(&launcher.id) {
-                    gtk::Image::from_file(path).upcast()
-                } else {
-                    gtk::Image::from_icon_name("applications-games").upcast()
-                };
-
-                let row = adw::ActionRow::builder()
-                    .title(&name)
-                    .subtitle("Click to launch")
-                    .activatable(true)
-                    .build();
-                row.add_prefix(&prefix_icon);
-
-                let launch_btn = gtk::Button::builder()
-                    .label("Launch")
-                    .css_classes(["suggested-action", "compact"])
-                    .valign(gtk::Align::Center)
-                    .build();
-                let cmd_btn = cmd.clone();
-                let toast_click = toast_overlay_clone.clone();
-                launch_btn.connect_clicked(move |_| {
-                    let mut child = std::process::Command::new(&cmd_btn);
-                    child.stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null());
-                    apply_locale(&mut child);
-                    if let Ok(mut c) = child.spawn() {
-                        std::thread::spawn(move || { let _ = c.wait(); });
-                    }
-                    let t = adw::Toast::new(&format!("Launching {}...", cmd_btn));
-                    toast_click.add_toast(t);
-                });
-                row.add_suffix(&launch_btn);
-
-                let toast_act = toast_overlay_clone.clone();
-                let cmd_row = cmd.clone();
-                row.connect_activated(move |_| {
-                    let mut child = std::process::Command::new(&cmd_row);
-                    child.stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null());
-                    apply_locale(&mut child);
-                    if let Ok(mut c) = child.spawn() {
-                        std::thread::spawn(move || { let _ = c.wait(); });
-                    }
-                    let t = adw::Toast::new(&format!("Launching {}...", cmd_row));
-                    toast_act.add_toast(t);
-                });
-                launchers_box.append(&row);
-            }
         }
 
         glib::ControlFlow::Break

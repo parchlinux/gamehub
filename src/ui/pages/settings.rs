@@ -1,13 +1,17 @@
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
 
 use crate::config::AppConfig;
+use crate::modules::game_library::data_dir;
+use crate::modules::game_runner::GameRunner;
 use crate::ui::dialogs::terminal;
 
 pub fn new() -> gtk::Box {
     let config = Rc::new(AppConfig::new());
+    let toast_overlay = adw::ToastOverlay::new();
 
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -28,50 +32,147 @@ pub fn new() -> gtk::Box {
         .margin_end(12)
         .build();
 
-    // System group
-    let system_group = adw::PreferencesGroup::builder()
-        .title("System")
+    // --- Library -------------------------------------------------------------
+    let library_group = adw::PreferencesGroup::builder()
+        .title("Library")
         .build();
 
-    // Auto-update
-    let update_row = adw::ActionRow::builder()
-        .title("Auto-update game launchers")
-        .subtitle("Check for updates on startup")
+    let auto_import_row = adw::SwitchRow::builder()
+        .title("Auto-import installed games")
+        .subtitle("Automatically detect Steam, Heroic, and native Linux games on startup")
+        .active(config.auto_import_games())
         .build();
-    let update_switch = gtk::Switch::builder()
-        .valign(gtk::Align::Center)
-        .active(config.auto_update())
-        .build();
-    let update_config = Rc::clone(&config);
-    update_switch.connect_state_set(move |_, state| {
-        update_config.set_auto_update(state);
-        glib::Propagation::Proceed
-    });
-    update_row.add_suffix(&update_switch);
-    update_row.set_activatable_widget(Some(&update_switch));
-    system_group.add(&update_row);
+    {
+        let cfg = Rc::clone(&config);
+        auto_import_row.connect_active_notify(move |row| {
+            cfg.set_auto_import_games(row.is_active());
+        });
+    }
+    library_group.add(&auto_import_row);
+    content.append(&library_group);
 
-    // Notifications
-    let notif_row = adw::ActionRow::builder()
-        .title("Show notifications")
-        .subtitle("Display system notifications for installs and updates")
+    // --- Proton & Launch Defaults --------------------------------------------
+    let defaults_group = adw::PreferencesGroup::builder()
+        .title("Proton & Launch Defaults")
+        .description("Default compatibility layer and runtime flags applied when launching games")
         .build();
-    let notif_switch = gtk::Switch::builder()
-        .valign(gtk::Align::Center)
-        .active(config.show_notifications())
+
+    let protons = GameRunner::list_installed_protons();
+    let mut proton_labels = vec!["Automatic (umu-managed)".to_string()];
+    let mut proton_values = vec!["".to_string()];
+    for p in &protons {
+        proton_labels.push(p.version.clone());
+        proton_values.push(p.version.clone());
+    }
+    let proton_model = gtk::StringList::new(
+        &proton_labels.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+    );
+    let default_proton_row = adw::ComboRow::builder()
+        .title("Default Proton Version")
+        .subtitle("Used for games without a specific Proton version selected")
+        .model(&proton_model)
         .build();
-    let notif_config = Rc::clone(&config);
-    notif_switch.connect_state_set(move |_, state| {
-        notif_config.set_show_notifications(state);
-        glib::Propagation::Proceed
-    });
-    notif_row.add_suffix(&notif_switch);
-    notif_row.set_activatable_widget(Some(&notif_switch));
-    system_group.add(&notif_row);
+    let saved_proton = config.default_proton();
+    if let Some(idx) = proton_values.iter().position(|v| v == &saved_proton) {
+        default_proton_row.set_selected(idx as u32);
+    }
+    {
+        let cfg = Rc::clone(&config);
+        default_proton_row.connect_selected_notify(move |row| {
+            if let Some(val) = proton_values.get(row.selected() as usize) {
+                cfg.set_default_proton(val);
+            }
+        });
+    }
+    defaults_group.add(&default_proton_row);
 
-    content.append(&system_group);
+    let gamemode_row = adw::SwitchRow::builder()
+        .title("Enable GameMode by default")
+        .subtitle("Run games with gamemoderun for CPU and I/O priority boosts")
+        .active(config.default_gamemode())
+        .build();
+    {
+        let cfg = Rc::clone(&config);
+        gamemode_row.connect_active_notify(move |row| {
+            cfg.set_default_gamemode(row.is_active());
+        });
+    }
+    defaults_group.add(&gamemode_row);
 
-    // Gaming Optimizations
+    let mangohud_row = adw::SwitchRow::builder()
+        .title("Enable MangoHud overlay")
+        .subtitle("Show FPS, frame-time, and hardware stats (MANGOHUD=1)")
+        .active(config.default_mangohud())
+        .build();
+    {
+        let cfg = Rc::clone(&config);
+        mangohud_row.connect_active_notify(move |row| {
+            cfg.set_default_mangohud(row.is_active());
+        });
+    }
+    defaults_group.add(&mangohud_row);
+
+    let fsr_row = adw::SwitchRow::builder()
+        .title("Enable Proton FSR upscaling")
+        .subtitle("Enable AMD FidelityFX Super Resolution for fullscreen games (WINE_FULLSCREEN_FSR=1)")
+        .active(config.enable_fsr())
+        .build();
+    {
+        let cfg = Rc::clone(&config);
+        fsr_row.connect_active_notify(move |row| {
+            cfg.set_enable_fsr(row.is_active());
+        });
+    }
+    defaults_group.add(&fsr_row);
+
+    let wayland_row = adw::SwitchRow::builder()
+        .title("Prefer native Wayland in Proton")
+        .subtitle("Enable experimental Wayland driver (PROTON_ENABLE_WAYLAND=1)")
+        .active(config.enable_wayland_proton())
+        .build();
+    {
+        let cfg = Rc::clone(&config);
+        wayland_row.connect_active_notify(move |row| {
+            cfg.set_enable_wayland_proton(row.is_active());
+        });
+    }
+    defaults_group.add(&wayland_row);
+
+    content.append(&defaults_group);
+
+    // --- Appearance ----------------------------------------------------------
+    let appearance_group = adw::PreferencesGroup::builder()
+        .title("Appearance")
+        .build();
+
+    let theme_model = gtk::StringList::new(&["Follow System", "Dark", "Light"]);
+    let theme_row = adw::ComboRow::builder()
+        .title("Theme")
+        .subtitle("Choose the color scheme for Parch Gamehub")
+        .model(&theme_model)
+        .build();
+    let initial_theme = match config.color_scheme().as_str() {
+        "dark" => 1,
+        "light" => 2,
+        _ => 0,
+    };
+    theme_row.set_selected(initial_theme);
+    {
+        let cfg = Rc::clone(&config);
+        theme_row.connect_selected_notify(move |row| {
+            let (key, scheme) = match row.selected() {
+                1 => ("dark", adw::ColorScheme::ForceDark),
+                2 => ("light", adw::ColorScheme::ForceLight),
+                _ => ("default", adw::ColorScheme::Default),
+            };
+            cfg.set_color_scheme(key);
+            adw::StyleManager::default().set_color_scheme(scheme);
+        });
+    }
+    appearance_group.add(&theme_row);
+    content.append(&appearance_group);
+
+    // --- Gaming Optimizations ------------------------------------------------
     let tweaks_group = adw::PreferencesGroup::builder()
         .title("Gaming Optimizations")
         .description("System tweaks for better gaming performance")
@@ -115,13 +216,11 @@ pub fn new() -> gtk::Box {
     let kernel_config = Rc::clone(&config);
     kernel_switch.connect_state_set(move |switch, state| {
         kernel_config.set_gaming_kernel_parameters(state);
-        if let Some(window) = switch.root().and_then(|r| r.downcast_ref::<gtk::Window>().cloned()) {
-            let cmd = if state {
-                "pkexec bash -c 'echo \"vm.max_map_count=2147483642\" > /etc/sysctl.d/99-gaming.conf && sysctl --system'"
-            } else {
-                "pkexec bash -c 'rm -f /etc/sysctl.d/99-gaming.conf && sysctl --system'"
-            };
-            terminal::show(&window, "Kernel Parameters", cmd, None);
+        if state {
+            if let Some(window) = switch.root().and_then(|r| r.downcast_ref::<gtk::Window>().cloned()) {
+                let cmd = "pkexec bash -c 'sysctl -w vm.max_map_count=2147483642 && echo vm.max_map_count=2147483642 > /etc/sysctl.d/99-gaming.conf'";
+                terminal::show(&window, "Gaming Kernel Parameters", cmd, None);
+            }
         }
         glib::Propagation::Proceed
     });
@@ -130,34 +229,77 @@ pub fn new() -> gtk::Box {
     tweaks_group.add(&kernel_row);
 
     // Esync/Fsync
-    let sync_row = adw::ActionRow::builder()
+    let esync_row = adw::ActionRow::builder()
         .title("Enable Esync/Fsync")
         .subtitle("Improve game performance with sync optimizations")
         .build();
-    let sync_switch = gtk::Switch::builder()
+    let esync_switch = gtk::Switch::builder()
         .valign(gtk::Align::Center)
         .active(config.esync_fsync())
         .build();
-    let sync_config = Rc::clone(&config);
-    sync_switch.connect_state_set(move |switch, state| {
-        sync_config.set_esync_fsync(state);
-        if let Some(window) = switch.root().and_then(|r| r.downcast_ref::<gtk::Window>().cloned()) {
-            let cmd = if state {
-                "pkexec bash -c 'printf \"* hard nofile 1048576\\n* soft nofile 1048576\\n\" > /etc/security/limits.d/99-esync.conf'"
-            } else {
-                "pkexec rm -f /etc/security/limits.d/99-esync.conf"
-            };
-            terminal::show(&window, "Esync/Fsync", cmd, None);
+    let esync_config = Rc::clone(&config);
+    esync_switch.connect_state_set(move |switch, state| {
+        esync_config.set_esync_fsync(state);
+        if state {
+            if let Some(window) = switch.root().and_then(|r| r.downcast_ref::<gtk::Window>().cloned()) {
+                let cmd = "pkexec bash -c 'echo \"* soft nofile 524288\" > /etc/security/limits.d/99-gaming.conf && echo \"* hard nofile 524288\" >> /etc/security/limits.d/99-gaming.conf'";
+                terminal::show(&window, "Esync/Fsync Limits", cmd, None);
+            }
         }
         glib::Propagation::Proceed
     });
-    sync_row.add_suffix(&sync_switch);
-    sync_row.set_activatable_widget(Some(&sync_switch));
-    tweaks_group.add(&sync_row);
+    esync_row.add_suffix(&esync_switch);
+    esync_row.set_activatable_widget(Some(&esync_switch));
+    tweaks_group.add(&esync_row);
 
     content.append(&tweaks_group);
 
-    // About
+    // --- Storage & Maintenance -----------------------------------------------
+    let storage_group = adw::PreferencesGroup::builder()
+        .title("Storage & Cache")
+        .build();
+
+    let open_data_row = adw::ActionRow::builder()
+        .title("Open Gamehub Data Folder")
+        .subtitle(data_dir().to_string_lossy().to_string())
+        .subtitle_lines(0)
+        .activatable(true)
+        .build();
+    open_data_row.add_prefix(&gtk::Image::from_icon_name("folder-open-symbolic"));
+    open_data_row.connect_activated(|_| {
+        let dir = data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    });
+    storage_group.add(&open_data_row);
+
+    let clear_cache_row = adw::ActionRow::builder()
+        .title("Clear Cover & Metadata Cache")
+        .subtitle("Removes cached Steam cover images and ProtonDB responses")
+        .activatable(true)
+        .build();
+    clear_cache_row.add_prefix(&gtk::Image::from_icon_name("user-trash-symbolic"));
+    let clear_btn = gtk::Button::builder()
+        .label("Clear")
+        .css_classes(["flat"])
+        .valign(gtk::Align::Center)
+        .build();
+    let toast_clear = toast_overlay.clone();
+    let do_clear = move || {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        let compat_cache = PathBuf::from(&home).join(".cache/parch-gamehub-compat");
+        let _ = std::fs::remove_dir_all(&compat_cache);
+        toast_clear.add_toast(adw::Toast::new("Cache cleared"));
+    };
+    let dc1 = do_clear.clone();
+    clear_btn.connect_clicked(move |_| dc1());
+    clear_cache_row.connect_activated(move |_| do_clear());
+    clear_cache_row.add_suffix(&clear_btn);
+    storage_group.add(&clear_cache_row);
+
+    content.append(&storage_group);
+
+    // --- About ---------------------------------------------------------------
     let about_group = adw::PreferencesGroup::builder()
         .title("About")
         .build();
@@ -166,7 +308,7 @@ pub fn new() -> gtk::Box {
         .title("Parch Linux Gamehub")
         .subtitle(format!("Version {}", env!("CARGO_PKG_VERSION")))
         .build();
-    app_row.add_prefix(&gtk::Image::from_icon_name("applications-games"));
+    app_row.add_prefix(&gtk::Image::from_icon_name("applications-games-symbolic"));
     about_group.add(&app_row);
 
     let credits_row = adw::ActionRow::builder()
@@ -174,17 +316,23 @@ pub fn new() -> gtk::Box {
         .subtitle("Built for Parch Linux")
         .activatable(true)
         .build();
-    credits_row.add_suffix(&gtk::Image::from_icon_name("go-next"));
+    credits_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    credits_row.connect_activated(|_| {
+        let _ = std::process::Command::new("xdg-open")
+            .arg("https://parchlinux.com")
+            .spawn();
+    });
     about_group.add(&credits_row);
 
     content.append(&about_group);
 
     clamp.set_child(Some(&content));
     scroll.set_child(Some(&clamp));
+    toast_overlay.set_child(Some(&scroll));
 
     let container = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .build();
-    container.append(&scroll);
+    container.append(&toast_overlay);
     container
 }

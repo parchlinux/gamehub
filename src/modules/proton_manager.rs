@@ -55,7 +55,10 @@ impl ProtonManager {
                 asset_filter: r"proton-cachyos.*\.tar\.(?:xz|zst)",
                 arch_filter: Some("-x86_64.tar"),
                 install_subdir: "compatibilitytools.d",
-                match_fn: |n| n.starts_with("proton-cachyos"),
+                match_fn: |n| {
+                    let lower = n.to_lowercase();
+                    lower.starts_with("proton-cachyos") || lower.starts_with("cachyos-")
+                },
             },
             CompatTool {
                 id: "ge-proton-rtsp",
@@ -93,6 +96,23 @@ impl ProtonManager {
         ]
     }
 
+    fn dedup_existing_dirs(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
+        let mut seen = Vec::new();
+        let mut result = Vec::new();
+        for path in candidates {
+            if !path.exists() {
+                continue;
+            }
+            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !seen.contains(&key) {
+                seen.push(key);
+                result.push(path);
+            }
+        }
+        result
+    }
+
+    /// User-writable Steam `compatibilitytools.d` directories (deduplicated).
     pub fn steam_install_dirs() -> Vec<PathBuf> {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         let candidates = vec![
@@ -103,10 +123,28 @@ impl ProtonManager {
                 ".var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d",
             ),
         ];
-        candidates
-            .into_iter()
-            .filter(|p| p.exists())
-            .collect()
+        Self::dedup_existing_dirs(candidates)
+    }
+
+    /// All Steam compatibility tool directories including system-wide installs (read-only scan).
+    pub fn all_compat_dirs() -> Vec<PathBuf> {
+        let mut candidates = Self::steam_install_dirs();
+        candidates.push(PathBuf::from("/usr/share/steam/compatibilitytools.d"));
+        Self::dedup_existing_dirs(candidates)
+    }
+
+    /// Steam `steamapps/common` directories containing official Proton builds.
+    pub fn steam_common_dirs() -> Vec<PathBuf> {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        let candidates = vec![
+            PathBuf::from(&home).join(".steam/root/steamapps/common"),
+            PathBuf::from(&home).join(".steam/steam/steamapps/common"),
+            PathBuf::from(&home).join(".local/share/Steam/steamapps/common"),
+            PathBuf::from(&home).join(
+                ".var/app/com.valvesoftware.Steam/data/Steam/steamapps/common",
+            ),
+        ];
+        Self::dedup_existing_dirs(candidates)
     }
 
     #[allow(dead_code)]
@@ -260,13 +298,11 @@ impl ProtonManager {
     }
 
     pub fn list_installed(tool: &CompatTool) -> Vec<InstalledVersion> {
-        let dirs = Self::steam_install_dirs();
+        let dirs = Self::all_compat_dirs();
+        let mut seen = Vec::new();
         let mut result = Vec::new();
 
         for dir in &dirs {
-            if !dir.exists() {
-                continue;
-            }
             let entries = match std::fs::read_dir(dir) {
                 Ok(e) => e,
                 _ => continue,
@@ -279,7 +315,8 @@ impl ProtonManager {
                         .and_then(|n| n.to_str())
                         .unwrap_or("")
                         .to_string();
-                    if (tool.match_fn)(&name) {
+                    if (tool.match_fn)(&name) && !seen.contains(&name) {
+                        seen.push(name.clone());
                         result.push(InstalledVersion {
                             version: name,
                             path,

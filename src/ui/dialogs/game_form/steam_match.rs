@@ -17,6 +17,8 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
     let search_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
+        .margin_top(12)
+        .margin_bottom(4)
         .build();
     let search_entry = gtk::SearchEntry::builder()
         .placeholder_text("Search Steam for this game…")
@@ -24,7 +26,7 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
         .build();
     let search_btn = gtk::Button::builder()
         .label("Search")
-        .css_classes(["flat"])
+        .css_classes(["suggested-action"])
         .valign(gtk::Align::Center)
         .build();
     search_box.append(&search_entry);
