@@ -2,20 +2,19 @@
 
 # Parch Linux Gamehub
 
-a single tool that gamers need
+A native GTK4 / Libadwaita game launcher and gaming environment manager for Parch Linux.
 
 ### Features
 
-- Dashboard with system status (GPU, driver, Vulkan, Chaotic AUR) and quick actions
-- Launcher grid with local application icons for Steam, Lutris, Heroic, Bottles, Minigalaxy
-- Install, launch, and remove game launchers directly from the app
-- Compatibility tool management for GE-Proton, Proton-CachyOS, DXVK, VKD3D-Proton
-- Dedicated Steam Gaming Session setup with auto-start and gaming optimizations
-- 11 gaming tools across Wine/Compatibility, Performance, and Additional categories
-- Chaotic AUR setup and mirrorman launcher for Parch Repository Manager
-- GSettings-backed preferences for auto-update, notifications, CPU governor, kernel parameters, Esync/Fsync
-- Local icon cache for launcher and dashboard cards
-- Polkit-based privilege escalation (no password prompts in the terminal)
+- **Unified Game Library**: Manage custom Proton games (`umu-launcher`), Heroic games (linked prefixes without copying), Steam games (one-click launch), and native Linux games
+- **Auto-Discovery & Steam Metadata**: Automatically detects installed Steam, Heroic, and native Linux games, matches Steam AppIDs, and fetches cover art & ProtonDB ratings
+- **Custom Groups**: Organize games into color-coded groups right from the sidebar
+- **Compatibility & Proton Tools**: Browse, install, and manage GE-Proton, Proton-CachyOS, GE-Proton-RTSP, DXVK, and VKD3D-Proton alongside Steam's compatibility folders
+- **ProtonDB Compatibility Checker**: Verify game ratings and compare system hardware against minimum/recommended requirements
+- **Dedicated Steam Gaming Session**: Check and configure Steam, Gamescope, dedicated `steam` user, Big Picture autostart, and gaming optimizations
+- **Launch Defaults & System Tweaks**: GSettings-backed Default Proton, GameMode, MangoHud, FSR, Wayland Proton, theme switcher, CPU governor, kernel parameters, and Esync/Fsync
+- **Parch Ecosystem Integration**: Quick access to Parch Kernel Manager, Pastor, and Parch Repository Manager (`mirrorman`) when installed
+- **Polkit-based privilege escalation**: Clean GUI authentication without terminal password prompts
 
 ### Install
 
@@ -30,12 +29,12 @@ sudo pacman -S gamehub
 Requires Rust 1.75+ and GTK4/libadwaita development packages.
 
 ```
-git clone https://github.com/parchlinux/gamehub-rs
-cd gamehub-rs
+git clone https://github.com/parchlinux/gamehub.git
+cd gamehub
 ./run.sh
 ```
 
-To compile the GSettings schema and run without the script:
+To compile the GSettings schema and run manually:
 
 ```
 glib-compile-schemas data/

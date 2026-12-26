@@ -5,6 +5,40 @@ All notable changes to Parch Linux Gamehub will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-26
+
+### Added
+
+- **Automatic Game Importer (`src/modules/importers.rs`)**:
+  - Auto-imports installed **Steam** games (one-click launch via Steam) across all `libraryfolders.vdf` libraries.
+  - Auto-imports **Heroic** sideloaded games and links their existing `winePrefix` path without copying prefix files.
+  - Auto-imports native Linux games from `.desktop` entries while filtering out launchers and non-game tools, and unwrapping `env KEY=VALUE` prefixes.
+  - Added `Auto-import installed games` toggle in Settings plus manual rescan button (`F5`).
+- **Sidebar Game Groups**:
+  - Create custom colored-dot game groups from the `GROUPS` section in the sidebar, assign games from Edit Game or the `Add Existing Games` dialog, and filter the library by group.
+- **Settings Expansion**:
+  - Added `Default Proton Version`, `Enable GameMode by default`, `Enable MangoHud overlay`, `Enable Proton FSR upscaling`, `Prefer native Wayland in Proton`, live `Theme` switcher (`Follow System` / `Dark` / `Light`), `Open Gamehub Data Folder`, and `Clear Cover & Metadata Cache`.
+  - Removed unwired `Auto-update game launchers` and `Show notifications` toggles.
+- **Steam Session Real-Time Checks**:
+  - Detects installed/configured state for Steam, Gamescope, the `steam` user, Big Picture autostart, and gaming optimizations instead of always showing action buttons.
+- **Parch Ecosystem Integration**:
+  - Replaced Driver Manager references on the Dashboard with **Pastor**, and only show **Kernel Manager**, **Pastor**, and **Repository Manager (`mirrorman`)** when installed on the system.
+
+### Changed
+
+- **Games Library & Cards**:
+  - Removed the separate Launchers installer page and dashboard launcher list so Gamehub acts directly as a native launcher.
+  - Redesigned game cards with uniform sizing (`homogeneous` FlowBox), rounded corners matching Adwaita hover effects, an icon-only Edit button, and a direct `Play` / `Stop` button.
+  - Automatically matches unmatched games with Steam in the background and falls back to Steam `appdetails` API for content-hashed `header_image` cover URLs.
+  - Tucked `Working Directory` and `Launch Arguments` into an `Advanced` expander row in the Add/Edit Game dialog and fixed dialog scroll clipping.
+  - Standardized all sidebar and page icons to `-symbolic` monochrome icons; moved `Settings` to the bottom of the sidebar and placed the sidebar toggle button at the top-left corner.
+- **Proton Detection**:
+  - Deduplicated `compatibilitytools.d` scans, added `/usr/share/steam/compatibilitytools.d` and `steamapps/common/Proton*` detection, and fixed Proton-CachyOS matching for `cachyos-*` directories.
+
+### Packaging
+
+- Bumped `PKGBUILD` to `0.4.0`, removed unused `vte4` dependency, and added `mangohud` to `optdepends`.
+
 ## [0.3.0] - 2026-10-24
 
 ### Added
