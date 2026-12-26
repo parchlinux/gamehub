@@ -3,6 +3,7 @@ pub mod game_runner;
 pub mod importers;
 pub mod launcher_manager;
 pub mod pacman;
+pub mod paths;
 pub mod proton_manager;
 pub mod protondb;
 pub mod system_info;

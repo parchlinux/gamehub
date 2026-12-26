@@ -62,8 +62,7 @@ pub struct ProtonDbClient;
 
 impl ProtonDbClient {
     fn cache_dir() -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let dir = PathBuf::from(home).join(".cache/parch-gamehub-compat");
+        let dir = crate::modules::paths::compat_cache_dir();
         let _ = fs::create_dir_all(&dir);
         let _ = fs::create_dir_all(dir.join("covers"));
         dir
@@ -137,6 +136,86 @@ impl ProtonDbClient {
             }
         }
         matches
+    }
+
+    fn normalize_title(s: &str) -> String {
+        s.to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || c.is_whitespace())
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Pick the best Steam Store match for a game title, preferring exact
+    /// normalized name matches and penalizing soundtracks, demos, and DLCs.
+    pub fn best_steam_match(query: &str) -> Option<SteamGameMatch> {
+        let matches = Self::search_steam_games(query);
+        if matches.is_empty() {
+            return None;
+        }
+        let target = Self::normalize_title(query);
+        if target.is_empty() {
+            return matches.into_iter().next();
+        }
+        const PENALTY_WORDS: &[&str] = &[
+            "soundtrack",
+            "ost",
+            "artbook",
+            "dlc",
+            "demo",
+            "playtest",
+            "dedicated server",
+            "sdk",
+            "season pass",
+        ];
+
+        matches.into_iter().max_by_key(|m| {
+            let cand = Self::normalize_title(&m.name);
+            let mut score: i32 = 0;
+            if cand == target {
+                score += 1000;
+            } else if cand.starts_with(&target) || target.starts_with(&cand) {
+                score += 300;
+            } else if cand.contains(&target) {
+                score += 150;
+            }
+            let lower = m.name.to_lowercase();
+            for bad in PENALTY_WORDS {
+                if lower.contains(bad) && !query.to_lowercase().contains(bad) {
+                    score -= 400;
+                }
+            }
+            // Slight preference for shorter, cleaner titles when tied.
+            score - (m.name.len() as i32)
+        })
+    }
+
+    /// Resolve or cache a fallback cover from a Heroic local file path or URL.
+    pub fn get_fallback_cover(game_id: &str, path_or_url: &str) -> Option<PathBuf> {
+        let trimmed = path_or_url.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let local = PathBuf::from(trimmed);
+        if local.is_file() {
+            return Some(local);
+        }
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            let safe_id: String = game_id
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+                .collect();
+            let dest = Self::cache_dir().join("covers").join(format!("heroic_{}.jpg", safe_id));
+            if dest.exists() && fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false) {
+                return Some(dest);
+            }
+            if Self::download_to(trimmed, &dest) {
+                return Some(dest);
+            }
+        }
+        None
     }
 
     pub fn get_protondb_summary(appid: u64) -> Option<ProtonDbSummary> {

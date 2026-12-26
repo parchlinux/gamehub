@@ -1,12 +1,11 @@
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
 
 use crate::config::AppConfig;
-use crate::modules::game_library::data_dir;
 use crate::modules::game_runner::GameRunner;
+use crate::modules::paths;
 use crate::ui::dialogs::terminal;
 
 pub fn new() -> gtk::Box {
@@ -335,13 +334,13 @@ pub fn new() -> gtk::Box {
 
     let open_data_row = adw::ActionRow::builder()
         .title("Open Gamehub Data Folder")
-        .subtitle(data_dir().to_string_lossy().to_string())
+        .subtitle(paths::data_dir().to_string_lossy().to_string())
         .subtitle_lines(0)
         .activatable(true)
         .build();
     open_data_row.add_prefix(&gtk::Image::from_icon_name("folder-open-symbolic"));
     open_data_row.connect_activated(|_| {
-        let dir = data_dir();
+        let dir = paths::data_dir();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
     });
@@ -360,8 +359,7 @@ pub fn new() -> gtk::Box {
         .build();
     let toast_clear = toast_overlay.clone();
     let do_clear = move || {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let compat_cache = PathBuf::from(&home).join(".cache/parch-gamehub-compat");
+        let compat_cache = paths::compat_cache_dir();
         let _ = std::fs::remove_dir_all(&compat_cache);
         toast_clear.add_toast(adw::Toast::new("Cache cleared"));
     };

@@ -65,20 +65,23 @@ fn colored_dot(hex: &str, size: i32) -> gtk::Box {
         .build()
 }
 
-/// Open the "New Group" dialog with a name entry and selectable colored dot swatches.
-fn show_new_group_dialog(
+/// Open the "New Group" or "Edit Group" dialog with a name entry and selectable colored dot swatches.
+fn show_group_dialog(
     parent: &gtk::Window,
     library: Rc<RefCell<GameLibrary>>,
-    on_created: Rc<dyn Fn()>,
+    existing: Option<crate::modules::game_library::GameGroup>,
+    on_saved: Rc<dyn Fn()>,
 ) {
+    let is_edit = existing.is_some();
+    let title = if is_edit { "Edit Group" } else { "New Group" };
     let dialog = adw::Dialog::builder()
-        .title("New Group")
+        .title(title)
         .content_width(380)
         .build();
 
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::builder()
-        .title_widget(&adw::WindowTitle::new("New Group", ""))
+        .title_widget(&adw::WindowTitle::new(title, ""))
         .build();
 
     let cancel_btn = gtk::Button::with_label("Cancel");
@@ -86,9 +89,9 @@ fn show_new_group_dialog(
     cancel_btn.connect_clicked(move |_| dlg_cancel.force_close());
 
     let create_btn = gtk::Button::builder()
-        .label("Create")
+        .label(if is_edit { "Save" } else { "Create" })
         .css_classes(["suggested-action"])
-        .sensitive(false)
+        .sensitive(is_edit)
         .build();
 
     header.pack_start(&cancel_btn);
@@ -107,6 +110,7 @@ fn show_new_group_dialog(
     let name_group = adw::PreferencesGroup::new();
     let name_row = adw::EntryRow::builder()
         .title("Group Name")
+        .text(existing.as_ref().map(|g| g.name.as_str()).unwrap_or(""))
         .activates_default(true)
         .build();
     name_group.add(&name_row);
@@ -123,7 +127,11 @@ fn show_new_group_dialog(
         .build();
     color_section.append(&color_label);
 
-    let selected_color = Rc::new(RefCell::new(GROUP_COLORS[0].1.to_string()));
+    let initial_color = existing
+        .as_ref()
+        .map(|g| g.color.clone())
+        .unwrap_or_else(|| GROUP_COLORS[0].1.to_string());
+    let selected_color = Rc::new(RefCell::new(initial_color.clone()));
     let swatches_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(10)
@@ -142,7 +150,7 @@ fn show_new_group_dialog(
         let check = gtk::Image::builder()
             .icon_name("object-select-symbolic")
             .pixel_size(14)
-            .visible(idx == 0)
+            .visible(hex.eq_ignore_ascii_case(&initial_color))
             .build();
         btn.set_child(Some(&check));
         check_icons.borrow_mut().push((hex.to_string(), check));
@@ -171,14 +179,19 @@ fn show_new_group_dialog(
 
     let dlg_create = dialog.clone();
     let name_entry = name_row.clone();
+    let existing_id = existing.map(|g| g.id);
     create_btn.connect_clicked(move |_| {
         let name = name_entry.text().trim().to_string();
         if name.is_empty() {
             return;
         }
         let color = selected_color.borrow().clone();
-        library.borrow_mut().add_group(name, color);
-        (on_created)();
+        if let Some(ref gid) = existing_id {
+            library.borrow_mut().update_group(gid, name, color);
+        } else {
+            library.borrow_mut().add_group(name, color);
+        }
+        (on_saved)();
         dlg_create.force_close();
     });
 
@@ -187,13 +200,17 @@ fn show_new_group_dialog(
 }
 
 /// Rebuild the sidebar `groups_list` from `GameLibrary`.
-fn rebuild_groups_list(groups_list: &gtk::ListBox, library: &Rc<RefCell<GameLibrary>>) {
+fn rebuild_groups_list(
+    groups_list: &gtk::ListBox,
+    library: &Rc<RefCell<GameLibrary>>,
+    on_edit_saved: &Rc<dyn Fn()>,
+) {
     while let Some(child) = groups_list.first_child() {
         groups_list.remove(&child);
     }
 
-    let lib = library.borrow();
-    if lib.groups().is_empty() {
+    let groups_snapshot = library.borrow().groups().to_vec();
+    if groups_snapshot.is_empty() {
         let empty_row = gtk::ListBoxRow::builder()
             .activatable(false)
             .selectable(false)
@@ -212,16 +229,16 @@ fn rebuild_groups_list(groups_list: &gtk::ListBox, library: &Rc<RefCell<GameLibr
         return;
     }
 
-    for group in lib.groups() {
+    for group in groups_snapshot {
         let row = gtk::ListBoxRow::builder().activatable(true).build();
         row.set_widget_name(&group.id);
         let box_ = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(12)
+            .spacing(10)
             .margin_top(6)
             .margin_bottom(6)
             .margin_start(12)
-            .margin_end(10)
+            .margin_end(6)
             .build();
         box_.append(&colored_dot(&group.color, 10));
         let title = gtk::Label::builder()
@@ -232,13 +249,31 @@ fn rebuild_groups_list(groups_list: &gtk::ListBox, library: &Rc<RefCell<GameLibr
             .build();
         box_.append(&title);
 
-        let count = lib.group_game_count(&group.id);
+        let count = library.borrow().group_game_count(&group.id);
         let count_label = gtk::Label::builder()
             .label(count.to_string())
             .css_classes(["dim-label", "caption"])
             .valign(gtk::Align::Center)
             .build();
         box_.append(&count_label);
+
+        let edit_btn = gtk::Button::builder()
+            .icon_name("document-edit-symbolic")
+            .css_classes(["flat", "circular"])
+            .tooltip_text("Rename or recolor group")
+            .valign(gtk::Align::Center)
+            .build();
+        {
+            let lib_edit = library.clone();
+            let grp_edit = group.clone();
+            let on_saved = on_edit_saved.clone();
+            edit_btn.connect_clicked(move |btn| {
+                if let Some(window) = btn.root().and_downcast_ref::<gtk::Window>() {
+                    show_group_dialog(window, lib_edit.clone(), Some(grp_edit.clone()), on_saved.clone());
+                }
+            });
+        }
+        box_.append(&edit_btn);
 
         row.set_child(Some(&box_));
         groups_list.append(&row);
@@ -461,15 +496,20 @@ pub fn create(app: &adw::Application) -> adw::ApplicationWindow {
     let (sidebar, sidebar_list, groups_list, settings_list, add_group_btn, sidebar_header) =
         sidebar_page();
 
-    rebuild_groups_list(&groups_list, &library);
-
+    type GroupChangedSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    let on_groups_changed_slot: GroupChangedSlot = Rc::new(RefCell::new(None));
     let on_groups_changed: Rc<dyn Fn()> = {
         let gl = groups_list.clone();
         let lib = library.clone();
+        let slot = on_groups_changed_slot.clone();
         Rc::new(move || {
-            rebuild_groups_list(&gl, &lib);
+            if let Some(cb) = slot.borrow().as_ref() {
+                rebuild_groups_list(&gl, &lib, cb);
+            }
         })
     };
+    *on_groups_changed_slot.borrow_mut() = Some(on_groups_changed.clone());
+    (on_groups_changed)();
 
     // Desktop view: collapsible sidebar on big screens (> 720px)
     let desktop_split = adw::OverlaySplitView::builder()
@@ -592,7 +632,7 @@ pub fn create(app: &adw::Application) -> adw::ApplicationWindow {
         });
         add_group_btn.connect_clicked(move |btn| {
             if let Some(window) = btn.root().and_downcast_ref::<gtk::Window>() {
-                show_new_group_dialog(window, lib.clone(), on_created.clone());
+                show_group_dialog(window, lib.clone(), None, on_created.clone());
             }
         });
     }

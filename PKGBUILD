@@ -1,6 +1,6 @@
 # Maintainer: Parch Linux
 pkgname=gamehub
-pkgver=0.4.4
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="Parch Linux Game Hub - native Linux game launcher and gaming environment manager"
 arch=('x86_64')
@@ -11,6 +11,7 @@ makedepends=('cargo' 'glib2-devel' 'git')
 optdepends=('umu-launcher: run Windows games with Proton'
             'gamemode: GameMode performance optimizations for games'
             'mangohud: FPS and hardware performance overlay'
+            'gamescope: micro-compositor for upscaling and frame limiting'
             'winetricks: install Windows components into game prefixes')
 source=("$pkgname-$pkgver::git+https://github.com/parchlinux/gamehub.git#tag=v${pkgver}")
 sha256sums=('SKIP')

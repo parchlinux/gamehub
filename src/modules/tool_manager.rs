@@ -34,10 +34,10 @@ impl ToolManager {
         vec![
             // Drivers and Kernel Management
             ToolInfo {
-                id: "parch-driver-manager".into(),
-                name: "Parch Driver Manager",
-                packages: &["pdm"],
-                description: "Detect, configure, and manage hardware and GPU drivers",
+                id: "pastor".into(),
+                name: "Pastor",
+                packages: &["pastor"],
+                description: "Parch software center to manage drivers, packages, and apps",
                 category: ToolCategory::DriverKernel,
                 chaotic_aur: false,
             },

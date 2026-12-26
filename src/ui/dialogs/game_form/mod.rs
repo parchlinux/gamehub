@@ -8,8 +8,9 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
-use crate::modules::game_library::{GameEntry, GameLibrary};
+use crate::modules::game_library::{GameEntry, GameLibrary, GameSource, TriState};
 use crate::modules::game_runner::GameRunner;
+use crate::modules::paths;
 
 /// Widgets and state shared between the form sections. Fields are updated by
 /// the executable/working-directory pickers, the folder scanner and the Steam
@@ -66,8 +67,7 @@ pub fn show(
     let toast_overlay = adw::ToastOverlay::new();
 
     // --- Shared form state ----------------------------------------------------
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let covers_dir = PathBuf::from(home).join(".local/share/gamehub/covers");
+    let covers_dir = paths::covers_dir();
     let _ = std::fs::create_dir_all(&covers_dir);
     let form = Rc::new(FormState {
         exe_path: Rc::new(RefCell::new(
@@ -131,6 +131,13 @@ pub fn show(
         let group_row = details.group_row;
         let group_ids = details.group_ids;
         let gamemode_row = details.gamemode_row;
+        let mangohud_row = details.mangohud_row;
+        let fsr_row = details.fsr_row;
+        let wayland_row = details.wayland_row;
+        let gamescope_row = details.gamescope_row;
+        let gamescope_res_row = details.gamescope_res_row;
+        let gamescope_fps_row = details.gamescope_fps_row;
+        let env_row = details.env_row;
         save_btn.connect_clicked(move |_| {
             let name = form.name_row.text().trim().to_string();
             let exe = form.exe_path.borrow().clone();
@@ -139,7 +146,18 @@ pub fn show(
                 form.name_row.set_title("Game Name (required)");
                 return;
             }
-            if exe.is_empty() || !Path::new(&exe).is_file() {
+            let src_kind = existing
+                .as_ref()
+                .map(|e| e.source.clone())
+                .unwrap_or_default();
+            let exe_valid = match src_kind {
+                GameSource::Steam => true,
+                GameSource::Native => {
+                    !exe.trim().is_empty() && (Path::new(&exe).is_file() || GameRunner::which(&exe))
+                }
+                GameSource::Custom | GameSource::Heroic => !exe.is_empty() && Path::new(&exe).is_file(),
+            };
+            if !exe_valid {
                 toast_overlay.add_toast(adw::Toast::new(
                     "Pick a valid game executable first",
                 ));
@@ -155,6 +173,18 @@ pub fn show(
                 0 => None,
                 idx => group_ids.get(idx as usize).cloned().flatten(),
             };
+
+            let gamescope_res = {
+                let s = gamescope_res_row.text().trim().to_string();
+                if s.is_empty() { None } else { Some(s) }
+            };
+            let gamescope_fps = gamescope_fps_row.text().trim().parse::<u32>().ok().filter(|&f| f > 0);
+            let env_vars: Vec<String> = env_row
+                .text()
+                .split_whitespace()
+                .filter(|s| s.contains('='))
+                .map(String::from)
+                .collect();
 
             let entry = GameEntry {
                 id: match &existing {
@@ -175,11 +205,17 @@ pub fn show(
                 last_played: existing.as_ref().and_then(|e| e.last_played),
                 playtime_secs: existing.as_ref().map(|e| e.playtime_secs).unwrap_or(0),
                 prefix_path: existing.as_ref().and_then(|e| e.prefix_path.clone()),
-                source: existing
-                    .as_ref()
-                    .map(|e| e.source.clone())
-                    .unwrap_or_default(),
+                source: src_kind,
                 group_id,
+                mangohud: TriState::from_index(mangohud_row.selected()),
+                fsr: TriState::from_index(fsr_row.selected()),
+                wayland: TriState::from_index(wayland_row.selected()),
+                use_gamescope: gamescope_row.is_active(),
+                gamescope_res,
+                gamescope_fps,
+                env_vars,
+                icon_name: existing.as_ref().and_then(|e| e.icon_name.clone()),
+                heroic_cover: existing.as_ref().and_then(|e| e.heroic_cover.clone()),
             };
 
             let was_edit = library.borrow().get(&entry.id).is_some();
@@ -205,6 +241,13 @@ struct DetailsWidgets {
     group_row: adw::ComboRow,
     group_ids: Vec<Option<String>>,
     gamemode_row: adw::SwitchRow,
+    mangohud_row: adw::ComboRow,
+    fsr_row: adw::ComboRow,
+    wayland_row: adw::ComboRow,
+    gamescope_row: adw::SwitchRow,
+    gamescope_res_row: adw::EntryRow,
+    gamescope_fps_row: adw::EntryRow,
+    env_row: adw::EntryRow,
 }
 
 /// Name, executable, working directory, arguments, Proton version and
@@ -296,6 +339,59 @@ fn details_group(
     }
     group.add(&group_row);
 
+    let tri_model = || gtk::StringList::new(&["Follow Global", "Enabled", "Disabled"]);
+    let mangohud_row = adw::ComboRow::builder()
+        .title("MangoHud Overlay")
+        .model(&tri_model())
+        .selected(existing.map(|g| g.mangohud.to_index()).unwrap_or(0))
+        .build();
+    let fsr_row = adw::ComboRow::builder()
+        .title("Proton FSR Upscaling")
+        .model(&tri_model())
+        .selected(existing.map(|g| g.fsr.to_index()).unwrap_or(0))
+        .build();
+    let wayland_row = adw::ComboRow::builder()
+        .title("Proton Wayland")
+        .model(&tri_model())
+        .selected(existing.map(|g| g.wayland.to_index()).unwrap_or(0))
+        .build();
+    let gamescope_row = adw::SwitchRow::builder()
+        .title("Run inside Gamescope")
+        .subtitle("Micro-compositor for upscaling and frame limiting")
+        .active(existing.map(|g| g.use_gamescope).unwrap_or(false))
+        .build();
+    let gamescope_res_row = adw::EntryRow::builder()
+        .title("Gamescope Resolution (e.g. 1920x1080)")
+        .text(existing.and_then(|g| g.gamescope_res.as_deref()).unwrap_or(""))
+        .build();
+    let gamescope_fps_row = adw::EntryRow::builder()
+        .title("Gamescope FPS Limit (e.g. 60)")
+        .text(
+            existing
+                .and_then(|g| g.gamescope_fps)
+                .map(|f| f.to_string())
+                .unwrap_or_default(),
+        )
+        .build();
+    let env_row = adw::EntryRow::builder()
+        .title("Environment Variables (KEY=VAL)")
+        .text(existing.map(|g| g.env_vars.join(" ")).unwrap_or_default())
+        .build();
+
+    let perf_row = adw::ExpanderRow::builder()
+        .title("Performance & Compatibility Overrides")
+        .subtitle("MangoHud, FSR, Wayland, Gamescope, and custom environment variables")
+        .expanded(false)
+        .build();
+    perf_row.add_row(&mangohud_row);
+    perf_row.add_row(&fsr_row);
+    perf_row.add_row(&wayland_row);
+    perf_row.add_row(&gamescope_row);
+    perf_row.add_row(&gamescope_res_row);
+    perf_row.add_row(&gamescope_fps_row);
+    perf_row.add_row(&env_row);
+    group.add(&perf_row);
+
     let advanced_row = adw::ExpanderRow::builder()
         .title("Advanced")
         .subtitle("Working directory and launch arguments")
@@ -367,5 +463,12 @@ fn details_group(
         group_row,
         group_ids,
         gamemode_row,
+        mangohud_row,
+        fsr_row,
+        wayland_row,
+        gamescope_row,
+        gamescope_res_row,
+        gamescope_fps_row,
+        env_row,
     }
 }

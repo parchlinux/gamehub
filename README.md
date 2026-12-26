@@ -6,9 +6,10 @@ A native GTK4 / Libadwaita game launcher and gaming environment manager for Parc
 
 ### Features
 
-- **Unified Game Library**: Manage custom Proton games (`umu-launcher`), Heroic games (linked prefixes without copying), Steam games (one-click launch), and native Linux games
-- **Auto-Discovery & Steam Metadata**: Automatically detects installed Steam, Heroic, and native Linux games, matches Steam AppIDs, and fetches cover art & ProtonDB ratings
-- **Custom Groups**: Organize games into color-coded groups right from the sidebar
+- **Unified Game Library**: Manage custom Proton games (`umu-launcher`), Heroic games (Sideload, Epic/Legendary, and GOG with linked prefixes and optional prefix move), Steam games (one-click launch), and native Linux games
+- **Per-Game Optimizer**: Per-game overrides for MangoHud, Proton FSR, Wayland Proton, Gamescope (resolution & FPS limit), custom environment variables, `winecfg`, Winetricks, and shader cache cleanup
+- **Auto-Discovery & Steam Metadata**: Automatically detects installed Steam, Heroic, and native Linux games, intelligently matches Steam AppIDs, and uses Steam covers, Heroic artwork, or native `.desktop` icons
+- **Custom Groups, Filters & Sort**: Organize games into editable color-coded groups from the sidebar, right-click cards for quick actions, and filter/sort by source, name, last played, or playtime
 - **Compatibility & Proton Tools**: Browse, install, and manage GE-Proton, Proton-CachyOS, GE-Proton-RTSP, DXVK, and VKD3D-Proton alongside Steam's compatibility folders
 - **ProtonDB Compatibility Checker**: Verify game ratings and compare system hardware against minimum/recommended requirements
 - **Dedicated Steam Gaming Session**: Check and configure Steam, Gamescope, dedicated `steam` user, Big Picture autostart, and gaming optimizations

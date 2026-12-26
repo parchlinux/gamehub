@@ -215,7 +215,7 @@ fn create_tool_category_group<F: Fn() + Clone + 'static>(
 
         if installed {
             let launch_cmd = match tool.id.as_str() {
-                "parch-driver-manager" => Some("parch-driver-manager"),
+                "pastor" => Some("pastor"),
                 "parch-kernel-manager" => Some("parch-kernel-manager"),
                 "openrgb" => Some("openrgb"),
                 "piper" => Some("piper"),

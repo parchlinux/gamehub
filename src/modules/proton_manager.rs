@@ -133,17 +133,29 @@ impl ProtonManager {
         Self::dedup_existing_dirs(candidates)
     }
 
-    /// Steam `steamapps/common` directories containing official Proton builds.
+    /// Steam `steamapps/common` directories containing official Proton builds
+    /// across all configured Steam library folders (`libraryfolders.vdf`).
     pub fn steam_common_dirs() -> Vec<PathBuf> {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let candidates = vec![
-            PathBuf::from(&home).join(".steam/root/steamapps/common"),
-            PathBuf::from(&home).join(".steam/steam/steamapps/common"),
-            PathBuf::from(&home).join(".local/share/Steam/steamapps/common"),
-            PathBuf::from(&home).join(
-                ".var/app/com.valvesoftware.Steam/data/Steam/steamapps/common",
-            ),
+        let roots = [
+            PathBuf::from(&home).join(".steam/root"),
+            PathBuf::from(&home).join(".steam/steam"),
+            PathBuf::from(&home).join(".local/share/Steam"),
+            PathBuf::from(&home).join(".var/app/com.valvesoftware.Steam/data/Steam"),
         ];
+        let mut candidates = Vec::new();
+        for root in roots {
+            if !root.is_dir() {
+                continue;
+            }
+            candidates.push(root.join("steamapps/common"));
+            let vdf = root.join("steamapps/libraryfolders.vdf");
+            if let Ok(content) = std::fs::read_to_string(&vdf) {
+                for lib_path in crate::modules::importers::parse_steam_library_paths(&content) {
+                    candidates.push(lib_path.join("steamapps/common"));
+                }
+            }
+        }
         Self::dedup_existing_dirs(candidates)
     }
 
@@ -161,8 +173,7 @@ impl ProtonManager {
     }
 
     fn cache_dir() -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let dir = PathBuf::from(home).join(".cache/parch-gamehub/github_releases");
+        let dir = crate::modules::paths::github_releases_cache_dir();
         let _ = std::fs::create_dir_all(&dir);
         dir
     }

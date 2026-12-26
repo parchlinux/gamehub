@@ -64,13 +64,33 @@ pub(super) fn update_header_for_group(state: &State) {
     state.empty_action_btn.set_label("Add Your First Game");
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SourceFilter {
+    All,
+    Steam,
+    Heroic,
+    Native,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SortMode {
+    Name,
+    LastPlayed,
+    Playtime,
+}
+
 pub struct PageState {
     pub(super) library: Rc<RefCell<GameLibrary>>,
     pub(super) selected_group: Rc<RefCell<Option<String>>>,
+    pub(super) source_filter: Rc<RefCell<SourceFilter>>,
+    pub(super) sort_mode: Rc<RefCell<SortMode>>,
     pub(super) on_groups_changed: Rc<dyn Fn()>,
     pub(super) tiers: Rc<RefCell<HashMap<u64, String>>>,
     pub(super) covers: Rc<RefCell<HashMap<u64, PathBuf>>>,
+    pub(super) fallback_covers: Rc<RefCell<HashMap<String, PathBuf>>>,
     pub(super) fetching: Rc<RefCell<HashSet<u64>>>,
+    pub(super) fallback_fetching: Rc<RefCell<HashSet<String>>>,
     pub(super) auto_match_tried: Rc<RefCell<HashSet<String>>>,
     pub(super) preflight: Rc<RefCell<HashMap<String, Vec<crate::modules::protondb::CheckRow>>>>,
     pub(super) current_detail: Rc<RefCell<Option<String>>>,
@@ -180,11 +200,43 @@ pub fn new(
     let grid_content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(16)
-        .margin_top(20)
+        .margin_top(16)
         .margin_bottom(24)
         .margin_start(12)
         .margin_end(12)
         .build();
+
+    // --- Source filter pills + Sort selector --------------------------------
+    let filter_bar = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let filter_group_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .css_classes(["linked"])
+        .build();
+    let filter_all = gtk::ToggleButton::builder().label("All").active(true).build();
+    let filter_steam = gtk::ToggleButton::builder().label("Steam").group(&filter_all).build();
+    let filter_heroic = gtk::ToggleButton::builder().label("Heroic").group(&filter_all).build();
+    let filter_native = gtk::ToggleButton::builder().label("Linux").group(&filter_all).build();
+    let filter_custom = gtk::ToggleButton::builder().label("Custom").group(&filter_all).build();
+    for b in [&filter_all, &filter_steam, &filter_heroic, &filter_native, &filter_custom] {
+        filter_group_box.append(b);
+    }
+
+    let filter_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    filter_spacer.set_hexpand(true);
+
+    let sort_model = gtk::StringList::new(&["Sort: Name", "Sort: Last Played", "Sort: Playtime"]);
+    let sort_dropdown = gtk::DropDown::builder()
+        .model(&sort_model)
+        .valign(gtk::Align::Center)
+        .build();
+
+    filter_bar.append(&filter_group_box);
+    filter_bar.append(&filter_spacer);
+    filter_bar.append(&sort_dropdown);
+    grid_content.append(&filter_bar);
 
     let flowbox = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -249,17 +301,20 @@ pub fn new(
         .tag("detail")
         .build();
 
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let covers_dir = PathBuf::from(home).join(".local/share/gamehub/covers");
+    let covers_dir = crate::modules::paths::covers_dir();
     let _ = std::fs::create_dir_all(&covers_dir);
 
     let state: State = Rc::new(PageState {
         library,
         selected_group: Rc::new(RefCell::new(None)),
+        source_filter: Rc::new(RefCell::new(SourceFilter::All)),
+        sort_mode: Rc::new(RefCell::new(SortMode::Name)),
         on_groups_changed,
         tiers: Rc::new(RefCell::new(HashMap::new())),
         covers: Rc::new(RefCell::new(HashMap::new())),
+        fallback_covers: Rc::new(RefCell::new(HashMap::new())),
         fetching: Rc::new(RefCell::new(HashSet::new())),
+        fallback_fetching: Rc::new(RefCell::new(HashSet::new())),
         auto_match_tried: Rc::new(RefCell::new(HashSet::new())),
         preflight: Rc::new(RefCell::new(HashMap::new())),
         current_detail: Rc::new(RefCell::new(None)),
@@ -333,6 +388,35 @@ pub fn new(
         let state = state.clone();
         rescan_btn.connect_clicked(move |_| {
             auto_import(&state, true);
+        });
+    }
+
+    for (btn, filter_val) in [
+        (&filter_all, SourceFilter::All),
+        (&filter_steam, SourceFilter::Steam),
+        (&filter_heroic, SourceFilter::Heroic),
+        (&filter_native, SourceFilter::Native),
+        (&filter_custom, SourceFilter::Custom),
+    ] {
+        let st = state.clone();
+        btn.connect_toggled(move |b| {
+            if b.is_active() {
+                *st.source_filter.borrow_mut() = filter_val;
+                grid::rebuild_grid(&st);
+            }
+        });
+    }
+
+    {
+        let st = state.clone();
+        sort_dropdown.connect_selected_notify(move |dd| {
+            let mode = match dd.selected() {
+                1 => SortMode::LastPlayed,
+                2 => SortMode::Playtime,
+                _ => SortMode::Name,
+            };
+            *st.sort_mode.borrow_mut() = mode;
+            grid::rebuild_grid(&st);
         });
     }
 
@@ -691,9 +775,7 @@ pub(super) fn ensure_meta(state: &State) {
         std::thread::spawn(move || {
             let mut matches = Vec::new();
             for (gid, name) in unmatched {
-                let appid = crate::modules::protondb::ProtonDbClient::search_steam_games(&name)
-                    .into_iter()
-                    .next()
+                let appid = crate::modules::protondb::ProtonDbClient::best_steam_match(&name)
                     .map(|m| m.id);
                 matches.push((gid, appid));
             }
@@ -725,9 +807,63 @@ pub(super) fn ensure_meta(state: &State) {
         });
     }
 
+    // Fetch Heroic fallback covers for games without a Steam cover.
+    let fallback_jobs: Vec<(String, String)> = {
+        let lib = state.library.borrow();
+        let covers = state.covers.borrow();
+        let fb = state.fallback_covers.borrow();
+        let fb_fetching = state.fallback_fetching.borrow();
+        lib.games()
+            .iter()
+            .filter(|g| {
+                let has_steam = g
+                    .steam_appid
+                    .map(|id| covers.contains_key(&id))
+                    .unwrap_or(false);
+                !has_steam && !fb.contains_key(&g.id) && !fb_fetching.contains(&g.id)
+            })
+            .filter_map(|g| g.heroic_cover.as_ref().map(|u| (g.id.clone(), u.clone())))
+            .collect()
+    };
+    if !fallback_jobs.is_empty() {
+        {
+            let mut fbf = state.fallback_fetching.borrow_mut();
+            for (gid, _) in &fallback_jobs {
+                fbf.insert(gid.clone());
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<(String, Option<PathBuf>)>>();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            for (gid, url) in fallback_jobs {
+                let p = crate::modules::protondb::ProtonDbClient::get_fallback_cover(&gid, &url);
+                out.push((gid, p));
+            }
+            let _ = tx.send(out);
+        });
+        let st_fb = state.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
+            let Ok(res) = rx.try_recv() else {
+                return glib::ControlFlow::Continue;
+            };
+            let mut updated = false;
+            for (gid, path) in res {
+                st_fb.fallback_fetching.borrow_mut().remove(&gid);
+                if let Some(p) = path {
+                    st_fb.fallback_covers.borrow_mut().insert(gid, p);
+                    updated = true;
+                }
+            }
+            if updated {
+                grid::rebuild_grid(&st_fb);
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
     // (appid, need_tier, need_cover) decided up front so the worker thread
     // touches no shared state.
-    let covers_dir = state.covers_dir.clone(); 
+    let covers_dir = state.covers_dir.clone();
     let jobs: Vec<(u64, bool, bool)> = {
         let lib = state.library.borrow();
         let fetching = state.fetching.borrow();
@@ -772,7 +908,7 @@ pub(super) fn ensure_meta(state: &State) {
             let cover = if need_cover {
                 let local_custom_path = worker_covers_dir.join(format!("{}.png", id));
                 if local_custom_path.is_file() {
-                    Some(local_custom_path) 
+                    Some(local_custom_path)
                 } else {
                     let online_res = crate::modules::protondb::ProtonDbClient::get_cover_image(id);
                     if online_res.is_some() {
@@ -782,7 +918,7 @@ pub(super) fn ensure_meta(state: &State) {
                         if default_fallback.is_file() {
                             Some(default_fallback)
                         } else {
-                            None 
+                            None
                         }
                     }
                 }
@@ -794,7 +930,7 @@ pub(super) fn ensure_meta(state: &State) {
         let _ = tx.send(results);
     });
 
-    let state = state.clone();
+    let st_meta = state.clone();
     glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
         let Ok(results) = rx.try_recv() else {
             return glib::ControlFlow::Continue;
@@ -802,25 +938,25 @@ pub(super) fn ensure_meta(state: &State) {
         let mut refreshed_ids: HashSet<u64> = HashSet::new();
         for (id, tier, cover) in results {
             if let Some(t) = tier {
-                state.tiers.borrow_mut().insert(id, t);
+                st_meta.tiers.borrow_mut().insert(id, t);
             }
             if let Some(c) = cover {
-                state.covers.borrow_mut().insert(id, c);
+                st_meta.covers.borrow_mut().insert(id, c);
             } else {
-                state.covers.borrow_mut().remove(&id); 
+                st_meta.covers.borrow_mut().remove(&id);
             }
-            state.fetching.borrow_mut().remove(&id);
+            st_meta.fetching.borrow_mut().remove(&id);
             refreshed_ids.insert(id);
         }
-        grid::rebuild_grid(&state);
+        grid::rebuild_grid(&st_meta);
 
         // Refresh the open detail page if its game was among the fetched ones.
-        let detail_id = state.current_detail.borrow().clone();
+        let detail_id = st_meta.current_detail.borrow().clone();
         if let Some(id) = detail_id {
-            let appid = state.library.borrow().get(&id).and_then(|g| g.steam_appid);
+            let appid = st_meta.library.borrow().get(&id).and_then(|g| g.steam_appid);
             if let Some(appid) = appid {
                 if refreshed_ids.contains(&appid) {
-                    detail::populate_detail(&state, &id);
+                    detail::populate_detail(&st_meta, &id);
                 }
             }
         }

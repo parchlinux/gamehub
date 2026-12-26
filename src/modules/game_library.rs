@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::modules::paths;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum GameSource {
@@ -10,6 +12,42 @@ pub enum GameSource {
     Heroic,
     Steam,
     Native,
+}
+
+/// Per-game override for global launch options (MangoHud, FSR, Wayland).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TriState {
+    #[default]
+    Auto,
+    Enabled,
+    Disabled,
+}
+
+impl TriState {
+    pub fn resolve(self, global: bool) -> bool {
+        match self {
+            TriState::Auto => global,
+            TriState::Enabled => true,
+            TriState::Disabled => false,
+        }
+    }
+
+    pub fn from_index(idx: u32) -> Self {
+        match idx {
+            1 => TriState::Enabled,
+            2 => TriState::Disabled,
+            _ => TriState::Auto,
+        }
+    }
+
+    pub fn to_index(self) -> u32 {
+        match self {
+            TriState::Auto => 0,
+            TriState::Enabled => 1,
+            TriState::Disabled => 2,
+        }
+    }
 }
 
 /// Curated Adwaita dot palette for user-created game groups.
@@ -32,8 +70,8 @@ pub struct GameGroup {
     pub color: String,
 }
 
-/// A game entry in the library (custom Proton/umu game, imported Heroic game, or Steam game).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A game entry in the library (custom Proton/umu game, imported Heroic game, Steam, or Native game).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GameEntry {
     pub id: String,
     pub name: String,
@@ -57,6 +95,24 @@ pub struct GameEntry {
     pub source: GameSource,
     #[serde(default)]
     pub group_id: Option<String>,
+    #[serde(default)]
+    pub mangohud: TriState,
+    #[serde(default)]
+    pub fsr: TriState,
+    #[serde(default)]
+    pub wayland: TriState,
+    #[serde(default)]
+    pub use_gamescope: bool,
+    #[serde(default)]
+    pub gamescope_res: Option<String>,
+    #[serde(default)]
+    pub gamescope_fps: Option<u32>,
+    #[serde(default)]
+    pub env_vars: Vec<String>,
+    #[serde(default)]
+    pub icon_name: Option<String>,
+    #[serde(default)]
+    pub heroic_cover: Option<String>,
 }
 
 impl GameEntry {
@@ -85,7 +141,7 @@ impl GameEntry {
     }
 
     pub fn default_prefix_dir(&self) -> PathBuf {
-        data_dir().join("prefixes").join(&self.id)
+        paths::prefixes_dir().join(&self.id)
     }
 
     pub fn prefix_dir(&self) -> PathBuf {
@@ -105,8 +161,7 @@ impl GameEntry {
 }
 
 pub fn data_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".local/share/gamehub")
+    paths::data_dir()
 }
 
 /// Recursively copy `src` to `dst`, preserving symlinks without following them
@@ -263,6 +318,17 @@ impl GameLibrary {
         group
     }
 
+    pub fn update_group(&mut self, id: &str, name: String, color: String) -> bool {
+        if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
+            group.name = name;
+            group.color = color;
+            self.save_groups();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn remove_group(&mut self, id: &str) -> bool {
         let Some(idx) = self.groups.iter().position(|g| g.id == id) else {
             return false;
@@ -353,17 +419,7 @@ mod tests {
         lib.add(GameEntry {
             id: "my-game".into(),
             name: "My Game".into(),
-            exe_path: String::new(),
-            workdir: None,
-            args: vec![],
-            proton_version: None,
-            steam_appid: None,
-            use_gamemode: false,
-            last_played: None,
-            playtime_secs: 0,
-            prefix_path: None,
-            source: GameSource::Custom,
-            group_id: None,
+            ..Default::default()
         });
         assert_eq!(lib.unique_id("My Game"), "my-game-2");
     }
@@ -383,17 +439,8 @@ mod tests {
         lib.add(GameEntry {
             id: "elden-ring".into(),
             name: "Elden Ring".into(),
-            exe_path: String::new(),
-            workdir: None,
-            args: vec![],
-            proton_version: None,
-            steam_appid: None,
-            use_gamemode: false,
-            last_played: None,
-            playtime_secs: 0,
-            prefix_path: None,
-            source: GameSource::Custom,
             group_id: Some(grp.id.clone()),
+            ..Default::default()
         });
         assert_eq!(lib.group_game_count(&grp.id), 1);
         assert!(lib.remove_group(&grp.id));

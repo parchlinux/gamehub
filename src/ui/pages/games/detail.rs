@@ -339,7 +339,7 @@ fn build_manage_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
 
     let uses_wine = matches!(game.source, GameSource::Custom | GameSource::Heroic);
 
-    // Run Winetricks (Wine/Proton games only)
+    // Run Winetricks & Winecfg & Clear Shader Cache (Wine/Proton games only)
     if uses_wine {
         let winetricks_row = adw::ActionRow::builder()
             .title("Run Winetricks")
@@ -357,6 +357,52 @@ fn build_manage_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
             });
         }
         manage_list.append(&winetricks_row);
+
+        let winecfg_row = adw::ActionRow::builder()
+            .title("Run winecfg")
+            .subtitle("Configure Windows version, DLL overrides, and audio in this prefix")
+            .activatable(true)
+            .build();
+        winecfg_row.add_prefix(&gtk::Image::from_icon_name("preferences-system-symbolic"));
+        {
+            let state = state.clone();
+            let game = game.clone();
+            winecfg_row.connect_activated(move |row| {
+                if !GameRunner::umu_available() {
+                    toast(&state, "umu-run is required for winecfg");
+                    return;
+                }
+                if let Some(window) = row.root().and_downcast_ref::<gtk::Window>() {
+                    let cmd = GameRunner::winecfg_command(&game);
+                    crate::ui::dialogs::terminal::show(
+                        window,
+                        &format!("winecfg — {}", game.name),
+                        &cmd,
+                        None,
+                    );
+                }
+            });
+        }
+        manage_list.append(&winecfg_row);
+
+        let cache_row = adw::ActionRow::builder()
+            .title("Clear Shader Cache")
+            .subtitle("Remove DXVK, VKD3D, and Steam shader cache files for this game")
+            .activatable(true)
+            .build();
+        cache_row.add_prefix(&gtk::Image::from_icon_name("edit-clear-all-symbolic"));
+        {
+            let state = state.clone();
+            let game = game.clone();
+            cache_row.connect_activated(move |_| {
+                match GameRunner::clear_shader_cache(&game) {
+                    Ok(0) => toast(&state, "No shader cache files found"),
+                    Ok(n) => toast(&state, &format!("Cleared {} shader cache item(s)", n)),
+                    Err(e) => toast(&state, &e),
+                }
+            });
+        }
+        manage_list.append(&cache_row);
     }
 
     // View log

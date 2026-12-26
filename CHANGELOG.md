@@ -5,6 +5,29 @@ All notable changes to Parch Linux Gamehub will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-26
+
+### Added
+
+- **Per-Game Optimizer (`Edit Game` & `Game Details`)**:
+  - Per-game `TriState` (`Follow Global` / `Enabled` / `Disabled`) overrides for **MangoHud**, **Proton FSR**, and **Proton Wayland**.
+  - Per-game **Gamescope** integration with optional target resolution (`-W/-H`) and FPS cap (`-r`).
+  - Per-game **Environment Variables** (`KEY=VALUE`) applied on launch for both Proton and native Linux games.
+  - Added **Run winecfg** and **Clear Shader Cache** actions in Game Details for Wine/Proton games.
+- **Games Library UX**:
+  - Source filter pills (`All`, `Steam`, `Heroic`, `Linux`, `Custom`) and sort dropdown (`Name`, `Last Played`, `Playtime`).
+  - Right-click context menu on game cards (`Play`/`Stop`, `Edit Game`, `Open Folder`, and quick group assignment).
+  - Real icon rendering from `.desktop` `Icon=` entries for native Linux games and cached Heroic `art_cover` fallback when no Steam cover exists.
+  - Group renaming and recoloring right from the sidebar.
+- **Expanded Importer & Multi-Drive Proton**:
+  - Heroic importer now discovers **Legendary (Epic)** and **GOG** installed games alongside sideloaded games.
+  - Smart Steam AppID matching (`best_steam_match`) prioritizes exact title matches and avoids soundtracks/demos/DLCs.
+  - `ProtonManager::steam_common_dirs()` now parses `libraryfolders.vdf` across all drives.
+- **Engineering & Ecosystem**:
+  - Centralized XDG-compliant paths (`$XDG_DATA_HOME` / `$XDG_CACHE_HOME`) in `src/modules/paths.rs`.
+  - Replaced stale `Parch Driver Manager` in Tools with **Pastor**.
+  - Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `clippy -D warnings` and unit tests.
+
 ## [0.4.4] - 2026-12-26
 
 ### Fixed

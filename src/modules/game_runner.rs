@@ -152,10 +152,36 @@ impl GameRunner {
     }
 
     pub fn log_path(id: &str) -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        PathBuf::from(home)
-            .join(".cache/parch-gamehub/game-logs")
-            .join(format!("{}.log", id))
+        crate::modules::paths::game_logs_dir().join(format!("{}.log", id))
+    }
+
+    fn apply_custom_env(cmd: &mut Command, vars: &[String]) {
+        for item in vars {
+            if let Some((k, v)) = item.split_once('=') {
+                let key = k.trim();
+                if !key.is_empty() && !key.contains(char::is_whitespace) {
+                    cmd.env(key, v.trim());
+                }
+            }
+        }
+    }
+
+    fn build_gamescope_args(game: &GameEntry) -> Vec<String> {
+        let mut args = Vec::new();
+        if let Some(ref res) = game.gamescope_res {
+            if let Some((w, h)) = res.trim().split_once(['x', 'X']) {
+                if let (Ok(w), Ok(h)) = (w.trim().parse::<u32>(), h.trim().parse::<u32>()) {
+                    args.extend(["-W".into(), w.to_string(), "-H".into(), h.to_string()]);
+                }
+            }
+        }
+        if let Some(fps) = game.gamescope_fps {
+            if fps > 0 {
+                args.extend(["-r".into(), fps.to_string()]);
+            }
+        }
+        args.push("--".into());
+        args
     }
 
     pub fn launch(
@@ -211,22 +237,32 @@ impl GameRunner {
 
         let cfg = crate::config::AppConfig::new();
         let use_gamemode = (game.use_gamemode || cfg.default_gamemode()) && Self::gamemode_available();
+        let use_mangohud = game.mangohud.resolve(cfg.default_mangohud());
+        let use_fsr = game.fsr.resolve(cfg.enable_fsr());
+        let use_wayland = game.wayland.resolve(cfg.enable_wayland_proton());
+        let use_gamescope = game.use_gamescope && Self::which("gamescope");
 
         let mut cmd = if is_native {
-            let mut c = if use_gamemode {
-                let mut g = Command::new("gamemoderun");
-                g.arg(&game.exe_path);
-                g
-            } else {
-                Command::new(&game.exe_path)
-            };
-            c.args(&game.args)
+            let mut argv: Vec<String> = Vec::new();
+            if use_gamescope {
+                argv.push("gamescope".into());
+                argv.extend(Self::build_gamescope_args(game));
+            }
+            if use_gamemode {
+                argv.push("gamemoderun".into());
+            }
+            argv.push(game.exe_path.clone());
+            argv.extend(game.args.clone());
+
+            let mut c = Command::new(&argv[0]);
+            c.args(&argv[1..])
                 .stdout(Stdio::from(log_file.try_clone().map_err(|e| e.to_string())?))
                 .stderr(Stdio::from(log_file))
                 .process_group(0);
-            if cfg.default_mangohud() {
+            if use_mangohud {
                 c.env("MANGOHUD", "1");
             }
+            Self::apply_custom_env(&mut c, &game.env_vars);
             c
         } else {
             if !Self::umu_available() {
@@ -242,28 +278,33 @@ impl GameRunner {
             std::fs::create_dir_all(&prefix_dir)
                 .map_err(|e| format!("Could not create prefix directory: {}", e))?;
 
-            let mut c = if use_gamemode {
-                let mut g = Command::new("gamemoderun");
-                g.arg("umu-run");
-                g
-            } else {
-                Command::new("umu-run")
-            };
-            c.arg(&exe_path)
-                .args(&game.args)
+            let mut argv: Vec<String> = Vec::new();
+            if use_gamescope {
+                argv.push("gamescope".into());
+                argv.extend(Self::build_gamescope_args(game));
+            }
+            if use_gamemode {
+                argv.push("gamemoderun".into());
+            }
+            argv.push("umu-run".into());
+            argv.push(exe_path.to_string_lossy().to_string());
+            argv.extend(game.args.clone());
+
+            let mut c = Command::new(&argv[0]);
+            c.args(&argv[1..])
                 .stdout(Stdio::from(log_file.try_clone().map_err(|e| e.to_string())?))
                 .stderr(Stdio::from(log_file))
                 .env("WINEPREFIX", &prefix_dir);
             if let Some(ref proton) = proton {
                 c.env("PROTONPATH", &proton.path);
             }
-            if cfg.default_mangohud() {
+            if use_mangohud {
                 c.env("MANGOHUD", "1");
             }
-            if cfg.enable_fsr() {
+            if use_fsr {
                 c.env("WINE_FULLSCREEN_FSR", "1");
             }
-            if cfg.enable_wayland_proton() {
+            if use_wayland {
                 c.env("PROTON_ENABLE_WAYLAND", "1");
             }
             c.env(
@@ -274,6 +315,7 @@ impl GameRunner {
             )
             .env("PROTON_VERB", "waitforexitandrun")
             .process_group(0);
+            Self::apply_custom_env(&mut c, &game.env_vars);
             c
         };
 
@@ -533,6 +575,59 @@ impl GameRunner {
             .any(|r| matches!(r.verdict, CheckVerdict::Fail))
     }
 
+    /// Shell command that opens `winecfg` inside the game's Proton prefix.
+    pub fn winecfg_command(game: &GameEntry) -> String {
+        let prefix = game.prefix_dir();
+        let proton_part = match Self::resolve_proton(game.proton_version.as_deref()) {
+            Some(proton) => format!("PROTONPATH='{}' ", shell_escape(&proton.path.to_string_lossy())),
+            None => String::new(),
+        };
+        format!(
+            "WINEPREFIX='{prefix}' {proton_part}GAMEID=umu-0 umu-run winecfg",
+            prefix = shell_escape(&prefix.to_string_lossy()),
+        )
+    }
+
+    /// Clear DXVK/VKD3D/Steam shader cache files for a game. Returns number of entries removed.
+    pub fn clear_shader_cache(game: &GameEntry) -> Result<usize, String> {
+        let mut removed = 0usize;
+        let prefix = game.prefix_dir();
+        if prefix.is_dir() {
+            for rel in [
+                "drive_c/users/steamuser/AppData/Local/NVIDIA/DXCache",
+                "drive_c/users/steamuser/AppData/Local/AMD/DxCache",
+                "drive_c/users/steamuser/AppData/Local/Mesa_shader_cache",
+            ] {
+                let p = prefix.join(rel);
+                if p.is_dir() && std::fs::remove_dir_all(&p).is_ok() {
+                    removed += 1;
+                }
+            }
+            if let Ok(entries) = std::fs::read_dir(&prefix) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                        if matches!(ext, "dxvk-cache" | "vkd3d-proton-cache")
+                            && std::fs::remove_file(&path).is_ok()
+                        {
+                            removed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(appid) = game.steam_appid {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+            let sc = PathBuf::from(home)
+                .join(".local/share/Steam/steamapps/shadercache")
+                .join(appid.to_string());
+            if sc.is_dir() && std::fs::remove_dir_all(&sc).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     /// Shell command that opens the winetricks GUI inside the game's Proton
     /// environment, for use with the terminal dialog.
     pub fn winetricks_command(game: &GameEntry) -> Result<String, String> {
@@ -569,16 +664,7 @@ mod tests {
             id: "test-game".into(),
             name: "Test Game".into(),
             exe_path: "/nonexistent/path/game.exe".into(),
-            workdir: None,
-            args: vec![],
-            proton_version: None,
-            steam_appid: None,
-            use_gamemode: false,
-            last_played: None,
-            playtime_secs: 0,
-            prefix_path: None,
-            source: GameSource::Custom,
-            group_id: None,
+            ..Default::default()
         };
         let rows = GameRunner::run_preflight(&game);
         let exe_row = rows.iter().find(|r| r.item == "Game executable").unwrap();
@@ -591,19 +677,24 @@ mod tests {
         let game = GameEntry {
             id: "counter-strike-2".into(),
             name: "Counter-Strike 2".into(),
-            exe_path: String::new(),
-            workdir: None,
-            args: vec![],
-            proton_version: None,
             steam_appid: Some(730),
-            use_gamemode: false,
-            last_played: None,
-            playtime_secs: 0,
-            prefix_path: None,
             source: GameSource::Steam,
-            group_id: None,
+            ..Default::default()
         };
         let rows = GameRunner::run_preflight(&game);
         assert!(rows.iter().any(|r| r.item == "Steam AppID" && matches!(r.verdict, CheckVerdict::Pass)));
+    }
+
+    #[test]
+    fn test_gamescope_args_builder() {
+        let game = GameEntry {
+            gamescope_res: Some("1920x1080".into()),
+            gamescope_fps: Some(60),
+            ..Default::default()
+        };
+        assert_eq!(
+            GameRunner::build_gamescope_args(&game),
+            vec!["-W", "1920", "-H", "1080", "-r", "60", "--"]
+        );
     }
 }

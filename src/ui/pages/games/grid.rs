@@ -1,7 +1,9 @@
+use std::path::Path;
+
 use adw::prelude::*;
 
-use super::{detail, ensure_meta, toast, State};
-use crate::modules::game_library::GameEntry;
+use super::{detail, ensure_meta, toast, update_header_for_group, SortMode, SourceFilter, State};
+use crate::modules::game_library::{GameEntry, GameSource};
 use crate::modules::game_runner::GameRunner;
 
 pub(super) fn rebuild_grid(state: &State) {
@@ -11,7 +13,10 @@ pub(super) fn rebuild_grid(state: &State) {
 
     let filter = state.search_entry.text().to_lowercase();
     let group_filter = state.selected_group.borrow().clone();
-    let games: Vec<GameEntry> = {
+    let source_filter = *state.source_filter.borrow();
+    let sort_mode = *state.sort_mode.borrow();
+
+    let mut games: Vec<GameEntry> = {
         let lib = state.library.borrow();
         lib.games()
             .iter()
@@ -21,11 +26,33 @@ pub(super) fn rebuild_grid(state: &State) {
                     Some(gid) => g.group_id.as_deref() == Some(gid.as_str()),
                     None => true,
                 };
-                matches_text && matches_group
+                let matches_source = match source_filter {
+                    SourceFilter::All => true,
+                    SourceFilter::Steam => g.source == GameSource::Steam,
+                    SourceFilter::Heroic => g.source == GameSource::Heroic,
+                    SourceFilter::Native => g.source == GameSource::Native,
+                    SourceFilter::Custom => g.source == GameSource::Custom,
+                };
+                matches_text && matches_group && matches_source
             })
             .cloned()
             .collect()
     };
+
+    match sort_mode {
+        SortMode::Name => games.sort_by_key(|a| a.name.to_lowercase()),
+        SortMode::LastPlayed => games.sort_by(|a, b| {
+            b.last_played
+                .unwrap_or(0)
+                .cmp(&a.last_played.unwrap_or(0))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
+        SortMode::Playtime => games.sort_by(|a, b| {
+            b.playtime_secs
+                .cmp(&a.playtime_secs)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
+    }
 
     let empty = games.is_empty();
     state.flowbox.set_visible(!empty);
@@ -40,6 +67,132 @@ pub(super) fn rebuild_grid(state: &State) {
         child.set_child(Some(&build_game_card(state, &game)));
         state.flowbox.append(&child);
     }
+}
+
+fn attach_context_menu(card: &gtk::Box, state: &State, game: &GameEntry) {
+    let popover = gtk::Popover::builder().has_arrow(false).build();
+    popover.set_parent(card);
+
+    let box_ = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+
+    let is_running = GameRunner::is_running(&game.id);
+    let play_item = gtk::Button::builder()
+        .label(if is_running { "Stop" } else { "Play" })
+        .css_classes(["flat"])
+        .halign(gtk::Align::Fill)
+        .build();
+    {
+        let pop = popover.clone();
+        let st = state.clone();
+        let gm = game.clone();
+        play_item.connect_clicked(move |_| {
+            pop.popdown();
+            if GameRunner::is_running(&gm.id) {
+                GameRunner::force_stop(&gm.id);
+            } else {
+                detail::launch_game(st.clone(), gm.clone());
+            }
+        });
+    }
+    box_.append(&play_item);
+
+    let edit_item = gtk::Button::builder()
+        .label("Edit Game")
+        .css_classes(["flat"])
+        .halign(gtk::Align::Fill)
+        .build();
+    {
+        let pop = popover.clone();
+        let st = state.clone();
+        let gm = game.clone();
+        edit_item.connect_clicked(move |btn| {
+            pop.popdown();
+            if let Some(window) = btn.root().and_downcast_ref::<gtk::Window>() {
+                let st_saved = st.clone();
+                detail::open_edit_dialog(
+                    &st,
+                    window,
+                    gm.clone(),
+                    Box::new(move |_| {
+                        update_header_for_group(&st_saved);
+                        rebuild_grid(&st_saved);
+                        ensure_meta(&st_saved);
+                        (st_saved.on_groups_changed)();
+                    }),
+                );
+            }
+        });
+    }
+    box_.append(&edit_item);
+
+    if let Some(dir) = game
+        .workdir
+        .clone()
+        .or_else(|| game.exe_dir().map(|p| p.to_string_lossy().to_string()))
+    {
+        let folder_item = gtk::Button::builder()
+            .label("Open Folder")
+            .css_classes(["flat"])
+            .halign(gtk::Align::Fill)
+            .build();
+        let pop = popover.clone();
+        folder_item.connect_clicked(move |_| {
+            pop.popdown();
+            let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+        });
+        box_.append(&folder_item);
+    }
+
+    let groups = state.library.borrow().groups().to_vec();
+    if !groups.is_empty() {
+        box_.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        for grp in groups {
+            let in_grp = game.group_id.as_deref() == Some(grp.id.as_str());
+            let label = if in_grp {
+                format!("✓ {}", grp.name)
+            } else {
+                format!("Move to {}", grp.name)
+            };
+            let grp_btn = gtk::Button::builder()
+                .label(&label)
+                .css_classes(["flat"])
+                .halign(gtk::Align::Fill)
+                .build();
+            let pop = popover.clone();
+            let st = state.clone();
+            let gid = game.id.clone();
+            let target_grp = if in_grp { None } else { Some(grp.id.clone()) };
+            grp_btn.connect_clicked(move |_| {
+                pop.popdown();
+                let existing = st.library.borrow().get(&gid).cloned();
+                if let Some(mut entry) = existing {
+                    entry.group_id = target_grp.clone();
+                    st.library.borrow_mut().update(entry);
+                    update_header_for_group(&st);
+                    rebuild_grid(&st);
+                    (st.on_groups_changed)();
+                }
+            });
+            box_.append(&grp_btn);
+        }
+    }
+
+    popover.set_child(Some(&box_));
+
+    let gesture = gtk::GestureClick::builder().button(3).build();
+    let pop_show = popover.clone();
+    gesture.connect_pressed(move |_, _, x, y| {
+        pop_show.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        pop_show.popup();
+    });
+    card.add_controller(gesture);
 }
 
 fn build_game_card(state: &State, game: &GameEntry) -> gtk::Box {
@@ -61,27 +214,37 @@ fn build_game_card(state: &State, game: &GameEntry) -> gtk::Box {
         .overflow(gtk::Overflow::Hidden)
         .build();
 
-    match game
+    let cover_path = game
         .steam_appid
         .and_then(|id| state.covers.borrow().get(&id).cloned())
-    {
-        Some(path) => {
-            let pic = gtk::Picture::for_filename(path);
-            pic.set_content_fit(gtk::ContentFit::Cover);
-            pic.set_can_shrink(true);
-            pic.set_hexpand(true);
-            pic.set_vexpand(true);
-            cover_frame.append(&pic);
-        }
-        None => {
-            let icon = gtk::Image::from_icon_name("applications-games-symbolic");
-            icon.set_pixel_size(44);
-            icon.add_css_class("dim-label");
-            icon.set_valign(gtk::Align::Center);
-            icon.set_halign(gtk::Align::Center);
-            icon.set_vexpand(true);
-            cover_frame.append(&icon);
-        }
+        .or_else(|| state.fallback_covers.borrow().get(&game.id).cloned());
+
+    if let Some(path) = cover_path {
+        let pic = gtk::Picture::for_filename(path);
+        pic.set_content_fit(gtk::ContentFit::Cover);
+        pic.set_can_shrink(true);
+        pic.set_hexpand(true);
+        pic.set_vexpand(true);
+        cover_frame.append(&pic);
+    } else if let Some(ref icon_ref) = game.icon_name {
+        let icon = if Path::new(icon_ref).is_file() {
+            gtk::Image::from_file(icon_ref)
+        } else {
+            gtk::Image::from_icon_name(icon_ref)
+        };
+        icon.set_pixel_size(64);
+        icon.set_valign(gtk::Align::Center);
+        icon.set_halign(gtk::Align::Center);
+        icon.set_vexpand(true);
+        cover_frame.append(&icon);
+    } else {
+        let icon = gtk::Image::from_icon_name("applications-games-symbolic");
+        icon.set_pixel_size(44);
+        icon.add_css_class("dim-label");
+        icon.set_valign(gtk::Align::Center);
+        icon.set_halign(gtk::Align::Center);
+        icon.set_vexpand(true);
+        cover_frame.append(&icon);
     }
     card.append(&cover_frame);
 
@@ -126,7 +289,7 @@ fn build_game_card(state: &State, game: &GameEntry) -> gtk::Box {
                     window,
                     game_edit.clone(),
                     Box::new(move |_entry| {
-                        super::update_header_for_group(&state_saved);
+                        update_header_for_group(&state_saved);
                         rebuild_grid(&state_saved);
                         ensure_meta(&state_saved);
                         (state_saved.on_groups_changed)();
@@ -185,5 +348,6 @@ fn build_game_card(state: &State, game: &GameEntry) -> gtk::Box {
 
     footer.append(&action_row);
     card.append(&footer);
+    attach_context_menu(&card, state, game);
     card
 }

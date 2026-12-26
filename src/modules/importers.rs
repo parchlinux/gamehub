@@ -16,6 +16,8 @@ pub struct ImportedGame {
     pub steam_appid: Option<u64>,
     pub prefix_path: Option<String>,
     pub source: GameSource,
+    pub icon_name: Option<String>,
+    pub heroic_cover: Option<String>,
 }
 
 fn heroic_config_dirs() -> Vec<PathBuf> {
@@ -79,66 +81,187 @@ fn read_heroic_game_config(config_dir: &Path, app_name: &str) -> (Option<String>
     (prefix_path, proton_version)
 }
 
-/// Discover games from Heroic's `sideload_apps/library.json` (and preserve
-/// each game's configured `winePrefix` path without copying the prefix).
+fn find_heroic_cached_cover(config_dir: &Path, url: Option<&str>) -> Option<String> {
+    let url = url?.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let cache_dir = config_dir.join("images-cache");
+    if cache_dir.is_dir() {
+        if let Some(file_name) = url.rsplit('/').next().filter(|s| !s.is_empty()) {
+            let candidate = cache_dir.join(file_name);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().to_string());
+            }
+        }
+    }
+    Some(url.to_string())
+}
+
+/// Discover games from Heroic's `sideload_apps/library.json`, Legendary (Epic),
+/// and GOG stores, preserving each game's configured `winePrefix` without copying.
 pub fn discover_heroic_games() -> Vec<ImportedGame> {
     let mut games = Vec::new();
+    let mut seen_exes = Vec::new();
+
     for config_dir in heroic_config_dirs() {
+        // 1) Sideloaded games
         let sideload = config_dir.join("sideload_apps/library.json");
-        let Ok(content) = std::fs::read_to_string(&sideload) else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<Value>(&content) else {
-            continue;
-        };
-        let Some(arr) = val.get("games").and_then(|v| v.as_array()) else {
-            continue;
-        };
-        for item in arr {
-            let installed = item
-                .get("is_installed")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            if !installed {
-                continue;
+        if let Ok(content) = std::fs::read_to_string(&sideload) {
+            if let Ok(val) = serde_json::from_str::<Value>(&content) {
+                if let Some(arr) = val.get("games").and_then(|v| v.as_array()) {
+                    for item in arr {
+                        let installed = item
+                            .get("is_installed")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true);
+                        if !installed {
+                            continue;
+                        }
+                        let Some(app_name) = item.get("app_name").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let Some(title) = item.get("title").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let Some(exe) = item
+                            .get("install")
+                            .and_then(|i| i.get("executable"))
+                            .and_then(|v| v.as_str())
+                        else {
+                            continue;
+                        };
+                        if exe.trim().is_empty() || seen_exes.contains(&exe.to_string()) {
+                            continue;
+                        }
+                        let workdir = item
+                            .get("folder_name")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(String::from)
+                            .or_else(|| {
+                                Path::new(exe)
+                                    .parent()
+                                    .map(|p| p.to_string_lossy().to_string())
+                            });
+                        let art = item
+                            .get("art_cover")
+                            .or_else(|| item.get("art_square"))
+                            .and_then(|v| v.as_str());
+                        let heroic_cover = find_heroic_cached_cover(&config_dir, art);
+                        let (prefix_path, proton_version) =
+                            read_heroic_game_config(&config_dir, app_name);
+                        seen_exes.push(exe.to_string());
+                        games.push(ImportedGame {
+                            name: title.to_string(),
+                            exe_path: exe.to_string(),
+                            workdir,
+                            args: Vec::new(),
+                            proton_version,
+                            steam_appid: None,
+                            prefix_path,
+                            source: GameSource::Heroic,
+                            icon_name: None,
+                            heroic_cover,
+                        });
+                    }
+                }
             }
-            let Some(app_name) = item.get("app_name").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some(title) = item.get("title").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some(exe) = item
-                .get("install")
-                .and_then(|i| i.get("executable"))
-                .and_then(|v| v.as_str())
-            else {
-                continue;
-            };
-            if exe.trim().is_empty() {
-                continue;
+        }
+
+        // 2) Legendary (Epic Games) installed games
+        let legendary_installed = config_dir.join("legendaryConfig/legendary/installed.json");
+        if let Ok(content) = std::fs::read_to_string(&legendary_installed) {
+            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&content) {
+                for (app_name, item) in map {
+                    let is_dlc = item.get("is_dlc").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if is_dlc {
+                        continue;
+                    }
+                    let Some(install_path) = item.get("install_path").and_then(|v| v.as_str())
+                    else {
+                        continue;
+                    };
+                    let Some(rel_exe) = item.get("executable").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let exe_path = Path::new(install_path).join(rel_exe);
+                    let exe_str = exe_path.to_string_lossy().to_string();
+                    if !exe_path.is_file() || seen_exes.contains(&exe_str) {
+                        continue;
+                    }
+                    let title = item
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&app_name)
+                        .to_string();
+                    let (prefix_path, proton_version) =
+                        read_heroic_game_config(&config_dir, &app_name);
+                    seen_exes.push(exe_str.clone());
+                    games.push(ImportedGame {
+                        name: title,
+                        exe_path: exe_str,
+                        workdir: Some(install_path.to_string()),
+                        args: Vec::new(),
+                        proton_version,
+                        steam_appid: None,
+                        prefix_path,
+                        source: GameSource::Heroic,
+                        icon_name: None,
+                        heroic_cover: None,
+                    });
+                }
             }
-            let workdir = item
-                .get("folder_name")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(String::from)
-                .or_else(|| {
-                    Path::new(exe)
-                        .parent()
-                        .map(|p| p.to_string_lossy().to_string())
-                });
-            let (prefix_path, proton_version) = read_heroic_game_config(&config_dir, app_name);
-            games.push(ImportedGame {
-                name: title.to_string(),
-                exe_path: exe.to_string(),
-                workdir,
-                args: Vec::new(),
-                proton_version,
-                steam_appid: None,
-                prefix_path,
-                source: GameSource::Heroic,
-            });
+        }
+
+        // 3) GOG installed games via Heroic (`gog_store/installed.json`)
+        let gog_installed = config_dir.join("gog_store/installed.json");
+        if let Ok(content) = std::fs::read_to_string(&gog_installed) {
+            if let Ok(val) = serde_json::from_str::<Value>(&content) {
+                if let Some(arr) = val.get("installed").and_then(|v| v.as_array()) {
+                    for item in arr {
+                        let Some(app_name) = item.get("appName").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let Some(install_path) = item.get("install_path").and_then(|v| v.as_str())
+                        else {
+                            continue;
+                        };
+                        let Some(exe_rel) = item.get("executable").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let exe_path = if Path::new(exe_rel).is_absolute() {
+                            PathBuf::from(exe_rel)
+                        } else {
+                            Path::new(install_path).join(exe_rel)
+                        };
+                        let exe_str = exe_path.to_string_lossy().to_string();
+                        if !exe_path.is_file() || seen_exes.contains(&exe_str) {
+                            continue;
+                        }
+                        let title = item
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(app_name)
+                            .to_string();
+                        let (prefix_path, proton_version) =
+                            read_heroic_game_config(&config_dir, app_name);
+                        seen_exes.push(exe_str.clone());
+                        games.push(ImportedGame {
+                            name: title,
+                            exe_path: exe_str,
+                            workdir: Some(install_path.to_string()),
+                            args: Vec::new(),
+                            proton_version,
+                            steam_appid: None,
+                            prefix_path,
+                            source: GameSource::Heroic,
+                            icon_name: None,
+                            heroic_cover: None,
+                        });
+                    }
+                }
+            }
         }
     }
     games
@@ -152,7 +275,7 @@ fn parse_vdf_field(content: &str, key: &str) -> Option<String> {
         .map(|m| m.as_str().to_string())
 }
 
-fn parse_steam_library_paths(vdf_content: &str) -> Vec<PathBuf> {
+pub fn parse_steam_library_paths(vdf_content: &str) -> Vec<PathBuf> {
     let Ok(re) = Regex::new(r#"(?m)^\s*"path"\s+"([^"]+)"\s*$"#) else {
         return Vec::new();
     };
@@ -231,6 +354,8 @@ pub fn discover_steam_games() -> Vec<ImportedGame> {
                 steam_appid: Some(appid),
                 prefix_path: None,
                 source: GameSource::Steam,
+                icon_name: None,
+                heroic_cover: None,
             });
         }
     }
@@ -394,6 +519,7 @@ pub fn discover_native_games() -> Vec<ImportedGame> {
             let mut app_type = String::new();
             let mut name = String::new();
             let mut exec = String::new();
+            let mut icon: Option<String> = None;
             let mut workdir: Option<String> = None;
             let mut categories = String::new();
             let mut no_display = false;
@@ -413,6 +539,12 @@ pub fn discover_native_games() -> Vec<ImportedGame> {
                         "Type" => app_type = v.trim().to_string(),
                         "Name" if name.is_empty() => name = v.trim().to_string(),
                         "Exec" if exec.is_empty() => exec = v.trim().to_string(),
+                        "Icon" if icon.is_none() => {
+                            let val = v.trim();
+                            if !val.is_empty() {
+                                icon = Some(val.to_string());
+                            }
+                        }
                         "Path" if workdir.is_none() => {
                             let p = v.trim();
                             if !p.is_empty() {
@@ -459,6 +591,8 @@ pub fn discover_native_games() -> Vec<ImportedGame> {
                 steam_appid: None,
                 prefix_path: None,
                 source: GameSource::Native,
+                icon_name: icon,
+                heroic_cover: None,
             });
         }
     }
@@ -466,23 +600,43 @@ pub fn discover_native_games() -> Vec<ImportedGame> {
     games
 }
 
-/// Merge discovered games into `library`, skipping entries that already exist.
-/// Returns the number of newly added games.
+/// Merge discovered games into `library`, skipping entries that already exist
+/// (while backfilling missing icon_name/heroic_cover metadata). Returns the count
+/// of newly added games.
 pub fn merge_into_library(library: &mut GameLibrary, imported: Vec<ImportedGame>) -> usize {
     let mut added = 0;
     for item in imported {
-        let already_exists = match item.source {
-            GameSource::Steam => library.games().iter().any(|g| {
-                g.source == GameSource::Steam && g.steam_appid == item.steam_appid
-            }),
+        let existing_id = match item.source {
+            GameSource::Steam => library
+                .games()
+                .iter()
+                .find(|g| g.source == GameSource::Steam && g.steam_appid == item.steam_appid)
+                .map(|g| g.id.clone()),
             GameSource::Heroic | GameSource::Custom | GameSource::Native => library
                 .games()
                 .iter()
-                .any(|g| !item.exe_path.is_empty() && g.exe_path == item.exe_path),
+                .find(|g| !item.exe_path.is_empty() && g.exe_path == item.exe_path)
+                .map(|g| g.id.clone()),
         };
-        if already_exists {
+
+        if let Some(id) = existing_id {
+            if let Some(mut entry) = library.get(&id).cloned() {
+                let mut changed = false;
+                if entry.icon_name.is_none() && item.icon_name.is_some() {
+                    entry.icon_name = item.icon_name;
+                    changed = true;
+                }
+                if entry.heroic_cover.is_none() && item.heroic_cover.is_some() {
+                    entry.heroic_cover = item.heroic_cover;
+                    changed = true;
+                }
+                if changed {
+                    library.update(entry);
+                }
+            }
             continue;
         }
+
         let id = library.unique_id(&item.name);
         library.add(GameEntry {
             id,
@@ -498,6 +652,9 @@ pub fn merge_into_library(library: &mut GameLibrary, imported: Vec<ImportedGame>
             prefix_path: item.prefix_path,
             source: item.source,
             group_id: None,
+            icon_name: item.icon_name,
+            heroic_cover: item.heroic_cover,
+            ..Default::default()
         });
         added += 1;
     }
