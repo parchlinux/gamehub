@@ -15,12 +15,14 @@ pub(super) fn rebuild_grid(state: &State) {
     let group_filter = state.selected_group.borrow().clone();
     let source_filter = *state.source_filter.borrow();
     let sort_mode = *state.sort_mode.borrow();
+    let show_hidden = *state.show_hidden.borrow();
 
     let mut games: Vec<GameEntry> = {
         let lib = state.library.borrow();
         lib.games()
             .iter()
             .filter(|g| {
+                let matches_hidden = show_hidden || !g.hidden;
                 let matches_text = filter.is_empty() || g.name.to_lowercase().contains(&filter);
                 let matches_group = match &group_filter {
                     Some(gid) => g.group_id.as_deref() == Some(gid.as_str()),
@@ -28,12 +30,14 @@ pub(super) fn rebuild_grid(state: &State) {
                 };
                 let matches_source = match source_filter {
                     SourceFilter::All => true,
+                    SourceFilter::Favorites => g.favorite,
                     SourceFilter::Steam => g.source == GameSource::Steam,
                     SourceFilter::Heroic => g.source == GameSource::Heroic,
+                    SourceFilter::Lutris => g.source == GameSource::Lutris,
                     SourceFilter::Native => g.source == GameSource::Native,
                     SourceFilter::Custom => g.source == GameSource::Custom,
                 };
-                matches_text && matches_group && matches_source
+                matches_hidden && matches_text && matches_group && matches_source
             })
             .cloned()
             .collect()
@@ -132,6 +136,53 @@ fn attach_context_menu(card: &gtk::Box, state: &State, game: &GameEntry) {
     }
     box_.append(&edit_item);
 
+    let fav_item = gtk::Button::builder()
+        .label(if game.favorite { "Remove Favorite" } else { "Add to Favorites" })
+        .css_classes(["flat"])
+        .halign(gtk::Align::Fill)
+        .build();
+    {
+        let pop = popover.clone();
+        let st = state.clone();
+        let gid = game.id.clone();
+        fav_item.connect_clicked(move |_| {
+            pop.popdown();
+            let existing = st.library.borrow().get(&gid).cloned();
+            if let Some(mut entry) = existing {
+                entry.favorite = !entry.favorite;
+                st.library.borrow_mut().update(entry);
+                rebuild_grid(&st);
+            }
+        });
+    }
+    box_.append(&fav_item);
+
+    let hide_item = gtk::Button::builder()
+        .label(if game.hidden { "Unhide Game" } else { "Hide Game" })
+        .css_classes(["flat"])
+        .halign(gtk::Align::Fill)
+        .build();
+    {
+        let pop = popover.clone();
+        let st = state.clone();
+        let gid = game.id.clone();
+        hide_item.connect_clicked(move |_| {
+            pop.popdown();
+            let existing = st.library.borrow().get(&gid).cloned();
+            if let Some(mut entry) = existing {
+                entry.hidden = !entry.hidden;
+                let hidden = entry.hidden;
+                st.library.borrow_mut().update(entry);
+                rebuild_grid(&st);
+                toast(
+                    &st,
+                    if hidden { "Game hidden" } else { "Game unhidden" },
+                );
+            }
+        });
+    }
+    box_.append(&hide_item);
+
     if let Some(dir) = game
         .workdir
         .clone()
@@ -215,8 +266,14 @@ fn build_game_card(state: &State, game: &GameEntry) -> gtk::Box {
         .build();
 
     let cover_path = game
-        .steam_appid
-        .and_then(|id| state.covers.borrow().get(&id).cloned())
+        .custom_cover
+        .as_deref()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            game.steam_appid
+                .and_then(|id| state.covers.borrow().get(&id).cloned())
+        })
         .or_else(|| state.fallback_covers.borrow().get(&game.id).cloned());
 
     if let Some(path) = cover_path {
@@ -258,6 +315,11 @@ fn build_game_card(state: &State, game: &GameEntry) -> gtk::Box {
         .margin_end(12)
         .build();
 
+    let title_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+
     let name = gtk::Label::builder()
         .label(&game.name)
         .css_classes(["heading"])
@@ -265,7 +327,21 @@ fn build_game_card(state: &State, game: &GameEntry) -> gtk::Box {
         .halign(gtk::Align::Start)
         .hexpand(true)
         .build();
-    footer.append(&name);
+    title_row.append(&name);
+
+    if game.favorite {
+        let fav_icon = gtk::Image::from_icon_name("starred-symbolic");
+        fav_icon.add_css_class("warning");
+        fav_icon.set_tooltip_text(Some("Favorite"));
+        title_row.append(&fav_icon);
+    }
+    if game.hidden {
+        let hidden_icon = gtk::Image::from_icon_name("view-conceal-symbolic");
+        hidden_icon.add_css_class("dim-label");
+        hidden_icon.set_tooltip_text(Some("Hidden"));
+        title_row.append(&hidden_icon);
+    }
+    footer.append(&title_row);
 
     let action_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)

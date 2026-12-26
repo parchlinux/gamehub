@@ -61,7 +61,10 @@ fn build_detail_page(state: &State, game: &GameEntry) -> gtk::ScrolledWindow {
 
     content.append(&build_header_card(state, game));
     content.append(&build_launch_group(state, game));
-    if matches!(game.source, GameSource::Custom | GameSource::Heroic) {
+    if matches!(
+        game.source,
+        GameSource::Custom | GameSource::Heroic | GameSource::Lutris
+    ) {
         content.append(&build_checks_group(state, game));
     }
     content.append(&build_manage_group(state, game));
@@ -83,10 +86,18 @@ fn build_header_card(state: &State, game: &GameEntry) -> gtk::Box {
         .overflow(gtk::Overflow::Hidden)
         .build();
 
-    if let Some(path) = game
-        .steam_appid
-        .and_then(|appid| state.covers.borrow().get(&appid).cloned())
-    {
+    let cover_path = game
+        .custom_cover
+        .as_deref()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            game.steam_appid
+                .and_then(|appid| state.covers.borrow().get(&appid).cloned())
+        })
+        .or_else(|| state.fallback_covers.borrow().get(&game.id).cloned());
+
+    if let Some(path) = cover_path {
         let pic = gtk::Picture::for_filename(path);
         pic.set_content_fit(gtk::ContentFit::Cover);
         pic.set_can_shrink(true);
@@ -104,13 +115,53 @@ fn build_header_card(state: &State, game: &GameEntry) -> gtk::Box {
         .margin_bottom(16)
         .build();
 
+    let title_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+
     let title = gtk::Label::builder()
         .label(&game.name)
         .css_classes(["title-2"])
         .halign(gtk::Align::Start)
+        .hexpand(true)
         .wrap(true)
         .build();
-    meta.append(&title);
+    title_row.append(&title);
+
+    let fav_btn = gtk::Button::builder()
+        .icon_name(if game.favorite {
+            "starred-symbolic"
+        } else {
+            "non-starred-symbolic"
+        })
+        .css_classes(if game.favorite {
+            vec!["flat", "circular", "warning"]
+        } else {
+            vec!["flat", "circular"]
+        })
+        .tooltip_text(if game.favorite {
+            "Remove from Favorites"
+        } else {
+            "Add to Favorites"
+        })
+        .valign(gtk::Align::Center)
+        .build();
+    {
+        let state = state.clone();
+        let gid = game.id.clone();
+        fav_btn.connect_clicked(move |_| {
+            let existing = state.library.borrow().get(&gid).cloned();
+            if let Some(mut entry) = existing {
+                entry.favorite = !entry.favorite;
+                state.library.borrow_mut().update(entry);
+                super::grid::rebuild_grid(&state);
+                populate_detail(&state, &gid);
+            }
+        });
+    }
+    title_row.append(&fav_btn);
+    meta.append(&title_row);
 
     let badge_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -149,6 +200,31 @@ fn build_header_card(state: &State, game: &GameEntry) -> gtk::Box {
         .halign(gtk::Align::Start)
         .build();
     badge_row.append(&badge);
+
+    if let Some(appid) = game.steam_appid {
+        let pdb_btn = gtk::Button::builder()
+            .label("ProtonDB")
+            .css_classes(["flat", "pill"])
+            .tooltip_text("Open ProtonDB reports in browser")
+            .build();
+        pdb_btn.connect_clicked(move |_| {
+            let url = format!("https://www.protondb.com/app/{}", appid);
+            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        });
+        badge_row.append(&pdb_btn);
+
+        let pcgw_btn = gtk::Button::builder()
+            .label("PCGamingWiki")
+            .css_classes(["flat", "pill"])
+            .tooltip_text("Open PCGamingWiki page in browser")
+            .build();
+        pcgw_btn.connect_clicked(move |_| {
+            let url = format!("https://www.pcgamingwiki.com/api/appid.php?appid={}", appid);
+            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        });
+        badge_row.append(&pcgw_btn);
+    }
+
     meta.append(&badge_row);
 
     let tier_desc_label = gtk::Label::builder()
@@ -187,7 +263,9 @@ fn build_launch_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
         .description(match game.source {
             GameSource::Steam => "Launches directly through Steam",
             GameSource::Native => "Runs natively on Linux",
-            GameSource::Custom | GameSource::Heroic => "Runs through Proton via umu-launcher",
+            GameSource::Custom | GameSource::Heroic | GameSource::Lutris => {
+                "Runs through Proton / Wine"
+            }
         })
         .build();
 
@@ -231,12 +309,12 @@ fn build_launch_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
                     format!("Native Linux • {}", game.args.join(" "))
                 }
             }
-            GameSource::Custom | GameSource::Heroic => {
+            GameSource::Custom | GameSource::Heroic | GameSource::Lutris => {
                 let proton_label = game
                     .proton_version
                     .clone()
                     .unwrap_or_else(|| "Automatic".to_string());
-                format!("Proton: {}", proton_label)
+                format!("Runner: {}", proton_label)
             }
         };
         action_row.set_title("Ready to play");
@@ -337,10 +415,66 @@ fn build_manage_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
         .css_classes(["boxed-list"])
         .build();
 
-    let uses_wine = matches!(game.source, GameSource::Custom | GameSource::Heroic);
+    let uses_wine = matches!(
+        game.source,
+        GameSource::Custom | GameSource::Heroic | GameSource::Lutris
+    );
 
-    // Run Winetricks & Winecfg & Clear Shader Cache (Wine/Proton games only)
+    // Run Winetricks, Run EXE, Quick Runtimes, Winecfg, Shader Cache, Backup Saves (Wine/Proton games only)
     if uses_wine {
+        let run_exe_row = adw::ActionRow::builder()
+            .title("Run EXE in Prefix")
+            .subtitle("Run an installer, mod manager, or patcher inside this game's prefix")
+            .activatable(true)
+            .build();
+        run_exe_row.add_prefix(&gtk::Image::from_icon_name(
+            "application-x-executable-symbolic",
+        ));
+        {
+            let game = game.clone();
+            run_exe_row.connect_activated(move |row| {
+                let Some(window) = row.root().and_downcast_ref::<gtk::Window>().cloned() else {
+                    return;
+                };
+                let chooser = gtk::FileDialog::builder()
+                    .title("Select Executable to Run in Prefix")
+                    .build();
+                let filter = gtk::FileFilter::new();
+                filter.set_name(Some("Windows Executables (*.exe, *.msi, *.bat)"));
+                filter.add_pattern("*.exe");
+                filter.add_pattern("*.EXE");
+                filter.add_pattern("*.msi");
+                filter.add_pattern("*.bat");
+                let filters = gio::ListStore::new::<gtk::FileFilter>();
+                filters.append(&filter);
+                chooser.set_filters(Some(&filters));
+
+                let game_inner = game.clone();
+                let window_open = window.clone();
+                chooser.open(Some(&window), gio::Cancellable::NONE, move |res| {
+                    if let Ok(file) = res {
+                        if let Some(path) = file.path() {
+                            let cmd = GameRunner::run_exe_in_prefix_command(
+                                &game_inner,
+                                &path.to_string_lossy(),
+                            );
+                            let label = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "EXE".to_string());
+                            crate::ui::dialogs::terminal::show(
+                                &window_open,
+                                &format!("Run {} — {}", label, game_inner.name),
+                                &cmd,
+                                None,
+                            );
+                        }
+                    }
+                });
+            });
+        }
+        manage_list.append(&run_exe_row);
+
         let winetricks_row = adw::ActionRow::builder()
             .title("Run Winetricks")
             .subtitle("Install Windows components (vcrun, dotnet, d3d…) into this game's prefix")
@@ -357,6 +491,75 @@ fn build_manage_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
             });
         }
         manage_list.append(&winetricks_row);
+
+        let runtimes_row = adw::ExpanderRow::builder()
+            .title("Quick Runtimes / DLLs")
+            .subtitle("One-click winetricks presets for common dependencies")
+            .expanded(false)
+            .build();
+        runtimes_row.add_prefix(&gtk::Image::from_icon_name(
+            "system-software-install-symbolic",
+        ));
+        for (label, subtitle, verbs) in [
+            ("Visual C++ 2022", "vcrun2022 runtime libraries", "vcrun2022"),
+            (
+                "DirectX Shader Compiler",
+                "d3dcompiler_47 DLL",
+                "d3dcompiler_47",
+            ),
+            (".NET Framework 4.8", "dotnet48 runtime", "dotnet48"),
+            ("Windows Core Fonts", "corefonts typography pack", "corefonts"),
+        ] {
+            let sub = adw::ActionRow::builder()
+                .title(label)
+                .subtitle(subtitle)
+                .build();
+            let btn = gtk::Button::builder()
+                .label("Install")
+                .css_classes(["flat"])
+                .valign(gtk::Align::Center)
+                .build();
+            let game_rt = game.clone();
+            btn.connect_clicked(move |b| {
+                let Some(window) = b.root().and_downcast_ref::<gtk::Window>().cloned() else {
+                    return;
+                };
+                if !GameRunner::winetricks_available() {
+                    let window_for_cb = window.clone();
+                    let confirm = adw::AlertDialog::builder()
+                        .heading("winetricks is not installed")
+                        .body("Install winetricks from the official repositories first?")
+                        .build();
+                    confirm.add_response("cancel", "Cancel");
+                    confirm.add_response("install", "Install winetricks");
+                    confirm.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+                    confirm.set_default_response(Some("cancel"));
+                    confirm.connect_response(None, move |_, resp| {
+                        if resp == "install" {
+                            let cmd = PacmanManager::install_command(&["winetricks".to_string()]);
+                            crate::ui::dialogs::terminal::show(
+                                &window_for_cb,
+                                "Install winetricks",
+                                &cmd,
+                                None,
+                            );
+                        }
+                    });
+                    confirm.present(Some(&window));
+                    return;
+                }
+                let cmd = GameRunner::winetricks_preset_command(&game_rt, verbs);
+                crate::ui::dialogs::terminal::show(
+                    &window,
+                    &format!("Install {} — {}", verbs, game_rt.name),
+                    &cmd,
+                    None,
+                );
+            });
+            sub.add_suffix(&btn);
+            runtimes_row.add_row(&sub);
+        }
+        manage_list.append(&runtimes_row);
 
         let winecfg_row = adw::ActionRow::builder()
             .title("Run winecfg")
@@ -403,6 +606,53 @@ fn build_manage_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
             });
         }
         manage_list.append(&cache_row);
+
+        let backup_row = adw::ActionRow::builder()
+            .title("Backup Saves")
+            .subtitle("Archive Windows save folders from this prefix as .tar.gz")
+            .activatable(true)
+            .build();
+        backup_row.add_prefix(&gtk::Image::from_icon_name("document-save-symbolic"));
+        {
+            let state = state.clone();
+            let game = game.clone();
+            backup_row.connect_activated(move |row| {
+                let Some(window) = row.root().and_downcast_ref::<gtk::Window>().cloned() else {
+                    return;
+                };
+                let chooser = gtk::FileDialog::builder()
+                    .title("Choose Folder for Save Backup")
+                    .build();
+                let st = state.clone();
+                let gm = game.clone();
+                chooser.select_folder(Some(&window), gio::Cancellable::NONE, move |res| {
+                    let Ok(folder) = res else { return };
+                    let Some(dest_dir) = folder.path() else {
+                        return;
+                    };
+                    toast(&st, "Backing up saves…");
+                    let (tx, rx) = std::sync::mpsc::channel::<Result<std::path::PathBuf, String>>();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(GameRunner::backup_saves(&gm, &dest_dir));
+                    });
+                    let st_done = st.clone();
+                    glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                        let Ok(outcome) = rx.try_recv() else {
+                            return glib::ControlFlow::Continue;
+                        };
+                        match outcome {
+                            Ok(path) => toast(
+                                &st_done,
+                                &format!("Saves backed up to {}", path.display()),
+                            ),
+                            Err(e) => toast(&st_done, &e),
+                        }
+                        glib::ControlFlow::Break
+                    });
+                });
+            });
+        }
+        manage_list.append(&backup_row);
     }
 
     // View log
@@ -597,6 +847,67 @@ fn build_manage_group(state: &State, game: &GameEntry) -> adw::PreferencesGroup 
         });
     }
     manage_list.append(&edit_row);
+
+    // Create Desktop / App Menu Shortcut
+    let shortcut_row = adw::ActionRow::builder()
+        .title("Add to App Menu")
+        .subtitle("Create a .desktop launcher entry for this game")
+        .activatable(true)
+        .build();
+    shortcut_row.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+    {
+        let state = state.clone();
+        let game = game.clone();
+        shortcut_row.connect_activated(move |_| {
+            match GameRunner::create_desktop_shortcut(&game) {
+                Ok(path) => toast(
+                    &state,
+                    &format!("Shortcut saved: {}", path.display()),
+                ),
+                Err(e) => toast(&state, &format!("Shortcut failed: {}", e)),
+            }
+        });
+    }
+    manage_list.append(&shortcut_row);
+
+    // Hide / Unhide Game
+    let hide_row = adw::ActionRow::builder()
+        .title(if game.hidden { "Unhide Game" } else { "Hide Game" })
+        .subtitle(if game.hidden {
+            "Restore this game to the main library grid"
+        } else {
+            "Hide from the grid without removing it (toggle Show Hidden to view)"
+        })
+        .activatable(true)
+        .build();
+    hide_row.add_prefix(&gtk::Image::from_icon_name(if game.hidden {
+        "view-reveal-symbolic"
+    } else {
+        "view-conceal-symbolic"
+    }));
+    {
+        let state = state.clone();
+        let gid = game.id.clone();
+        hide_row.connect_activated(move |_| {
+            let existing = state.library.borrow().get(&gid).cloned();
+            if let Some(mut entry) = existing {
+                entry.hidden = !entry.hidden;
+                let now_hidden = entry.hidden;
+                state.library.borrow_mut().update(entry);
+                super::grid::rebuild_grid(&state);
+                populate_detail(&state, &gid);
+                toast(
+                    &state,
+                    if now_hidden {
+                        "Game hidden from library"
+                    } else {
+                        "Game restored to library"
+                    },
+                );
+            }
+        });
+    }
+    manage_list.append(&hide_row);
 
     // Remove
     let remove_row = adw::ActionRow::builder()
@@ -805,10 +1116,15 @@ fn show_log_dialog(parent: &gtk::Window, game: &GameEntry) {
         .build();
 
     let refresh_btn = gtk::Button::with_label("Refresh");
+    let copy_btn = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text("Copy log to clipboard")
+        .build();
     let close_btn = gtk::Button::with_label("Close");
     let dlg_close = dialog.clone();
     close_btn.connect_clicked(move |_| dlg_close.force_close());
     header.pack_start(&refresh_btn);
+    header.pack_start(&copy_btn);
     header.pack_end(&close_btn);
     toolbar.add_top_bar(&header);
 
@@ -847,6 +1163,12 @@ fn show_log_dialog(parent: &gtk::Window, game: &GameEntry) {
 
     let refresh = load_log.clone();
     refresh_btn.connect_clicked(move |_| refresh());
+
+    let copy_buf = text_view.buffer();
+    copy_btn.connect_clicked(move |btn| {
+        let text = copy_buf.text(&copy_buf.start_iter(), &copy_buf.end_iter(), false);
+        btn.display().clipboard().set_text(&text);
+    });
 
     dialog.present(Some(parent));
 }

@@ -159,7 +159,6 @@ impl ProtonManager {
         Self::dedup_existing_dirs(candidates)
     }
 
-    #[allow(dead_code)]
     pub fn lutris_wine_dirs() -> Vec<PathBuf> {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         let candidates = vec![

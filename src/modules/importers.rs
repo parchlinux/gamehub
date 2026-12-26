@@ -363,6 +363,143 @@ pub fn discover_steam_games() -> Vec<ImportedGame> {
     games
 }
 
+fn lutris_data_dirs() -> Vec<PathBuf> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let candidates = [
+        PathBuf::from(&home).join(".local/share/lutris"),
+        PathBuf::from(&home).join(".var/app/net.lutris.Lutris/data/lutris"),
+    ];
+    candidates.into_iter().filter(|p| p.is_dir()).collect()
+}
+
+#[derive(Default)]
+struct LutrisYamlFields {
+    name: Option<String>,
+    runner: Option<String>,
+    slug: Option<String>,
+    exe: Option<String>,
+    prefix: Option<String>,
+    workdir: Option<String>,
+    args: Vec<String>,
+}
+
+fn parse_lutris_yaml_fields(content: &str) -> LutrisYamlFields {
+    let mut fields = LutrisYamlFields::default();
+    let mut section = "";
+
+    for raw in content.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start().len();
+        if indent == 0 {
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let k = k.trim();
+                let v = v.trim().trim_matches(|c| c == '\'' || c == '"');
+                match k {
+                    "game" => {
+                        section = "game";
+                        continue;
+                    }
+                    "name" if !v.is_empty() => fields.name = Some(v.to_string()),
+                    "runner" if !v.is_empty() => fields.runner = Some(v.to_string()),
+                    "slug" if !v.is_empty() => fields.slug = Some(v.to_string()),
+                    _ => {}
+                }
+                section = "";
+            }
+        } else if section == "game" {
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let k = k.trim();
+                let v = v.trim().trim_matches(|c| c == '\'' || c == '"');
+                if v.is_empty() {
+                    continue;
+                }
+                match k {
+                    "exe" => fields.exe = Some(v.to_string()),
+                    "prefix" => fields.prefix = Some(v.to_string()),
+                    "working_dir" => fields.workdir = Some(v.to_string()),
+                    "args" => fields.args = v.split_whitespace().map(String::from).collect(),
+                    _ => {}
+                }
+            }
+        }
+    }
+    fields
+}
+
+/// Discover installed games from Lutris YAML configs (`~/.local/share/lutris/games/*.yml`).
+pub fn discover_lutris_games() -> Vec<ImportedGame> {
+    let mut games = Vec::new();
+    let mut seen_exes = Vec::new();
+
+    for lutris_dir in lutris_data_dirs() {
+        let games_dir = lutris_dir.join("games");
+        let Ok(entries) = std::fs::read_dir(&games_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !matches!(ext, "yml" | "yaml") {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let parsed = parse_lutris_yaml_fields(&content);
+            let Some(name) = parsed.name else { continue };
+            let Some(exe_path) = parsed.exe else { continue };
+            if !Path::new(&exe_path).is_file() || seen_exes.contains(&exe_path) {
+                continue;
+            }
+            // Only import wine or linux runner games.
+            let runner_str = parsed.runner.as_deref().unwrap_or("wine");
+            if !matches!(runner_str, "wine" | "linux") {
+                continue;
+            }
+            seen_exes.push(exe_path.clone());
+
+            let cover = parsed.slug.as_deref().and_then(|s| {
+                for folder in ["banners", "coverart"] {
+                    for e in ["jpg", "png"] {
+                        let p = lutris_dir.join(folder).join(format!("{}.{}", s, e));
+                        if p.is_file() {
+                            return Some(p.to_string_lossy().to_string());
+                        }
+                    }
+                }
+                None
+            });
+
+            let source = if runner_str == "linux" {
+                GameSource::Native
+            } else {
+                GameSource::Lutris
+            };
+
+            games.push(ImportedGame {
+                name,
+                exe_path: exe_path.clone(),
+                workdir: parsed.workdir.or_else(|| {
+                    Path::new(&exe_path)
+                        .parent()
+                        .map(|p| p.to_string_lossy().to_string())
+                }),
+                args: parsed.args,
+                proton_version: None,
+                steam_appid: None,
+                prefix_path: parsed.prefix,
+                source,
+                icon_name: None,
+                heroic_cover: cover,
+            });
+        }
+    }
+    games
+}
+
 fn desktop_app_dirs() -> Vec<PathBuf> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let candidates = [
@@ -612,11 +749,13 @@ pub fn merge_into_library(library: &mut GameLibrary, imported: Vec<ImportedGame>
                 .iter()
                 .find(|g| g.source == GameSource::Steam && g.steam_appid == item.steam_appid)
                 .map(|g| g.id.clone()),
-            GameSource::Heroic | GameSource::Custom | GameSource::Native => library
-                .games()
-                .iter()
-                .find(|g| !item.exe_path.is_empty() && g.exe_path == item.exe_path)
-                .map(|g| g.id.clone()),
+            GameSource::Heroic | GameSource::Custom | GameSource::Native | GameSource::Lutris => {
+                library
+                    .games()
+                    .iter()
+                    .find(|g| !item.exe_path.is_empty() && g.exe_path == item.exe_path)
+                    .map(|g| g.id.clone())
+            }
         };
 
         if let Some(id) = existing_id {
@@ -722,5 +861,33 @@ mod tests {
         assert!(is_excluded_desktop_game("electro.desktop", "Electro", "/home/u/Electro.AppImage", "Network;Game;"));
         assert!(is_excluded_desktop_game("org.prismlauncher.PrismLauncher.desktop", "Prism Launcher", "prismlauncher", "Game;PackageManager;"));
         assert!(!is_excluded_desktop_game("lunarclient.desktop", "Lunar Client", "/usr/bin/lunarclient", "Game;"));
+    }
+
+    #[test]
+    fn test_parse_lutris_yaml() {
+        let yml = r#"
+name: Witcher 3
+runner: wine
+slug: the-witcher-3
+game:
+  exe: /games/witcher3/bin/x64/witcher3.exe
+  prefix: /games/prefixes/witcher3
+  working_dir: /games/witcher3
+  args: --skip-intro -dx11
+"#;
+        let parsed = parse_lutris_yaml_fields(yml);
+        assert_eq!(parsed.name.as_deref(), Some("Witcher 3"));
+        assert_eq!(parsed.runner.as_deref(), Some("wine"));
+        assert_eq!(parsed.slug.as_deref(), Some("the-witcher-3"));
+        assert_eq!(
+            parsed.exe.as_deref(),
+            Some("/games/witcher3/bin/x64/witcher3.exe")
+        );
+        assert_eq!(
+            parsed.prefix.as_deref(),
+            Some("/games/prefixes/witcher3")
+        );
+        assert_eq!(parsed.workdir.as_deref(), Some("/games/witcher3"));
+        assert_eq!(parsed.args, vec!["--skip-intro", "-dx11"]);
     }
 }

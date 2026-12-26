@@ -44,21 +44,32 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
 
     let custom_art_row = adw::ActionRow::builder()
         .title("Custom Cover Art")
-        .subtitle("Select an image from disk to use as this game's cover")
-        .visible(false)
+        .subtitle("Works for any game — select an image from disk")
+        .visible(true)
         .build();
     let custom_art_browse = gtk::Button::builder()
         .label("Browse…")
         .css_classes(["flat"])
         .valign(gtk::Align::Center)
         .build();
+    let has_custom = form
+        .custom_cover
+        .borrow()
+        .as_deref()
+        .map(|p| std::path::Path::new(p).is_file())
+        .unwrap_or(false);
     let custom_art_remove = gtk::Button::builder()
         .icon_name("user-trash-symbolic")
         .tooltip_text("Remove custom cover art")
         .css_classes(["flat", "destructive-action"])
         .valign(gtk::Align::Center)
-        .visible(false)
+        .visible(has_custom)
         .build();
+    if let Some(ref p) = *form.custom_cover.borrow() {
+        if std::path::Path::new(p).is_file() {
+            custom_art_row.set_subtitle(p);
+        }
+    }
     custom_art_row.add_suffix(&custom_art_browse);
     custom_art_row.add_suffix(&custom_art_remove);
     group.add(&custom_art_row);
@@ -71,23 +82,23 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
     group.add(&search_results);
 
     // Show the existing match when editing.
-    let covers_dir = form.covers_dir.clone();
-    set_match_display(&match_row, &custom_art_row, &custom_art_remove, &covers_dir, form.matched_appid.borrow().as_ref().copied(), None);
+    set_match_display(&match_row, form.matched_appid.borrow().as_ref().copied(), None);
 
     {
         let form = form.clone();
         let custom_art_browse_clone = custom_art_browse.clone();
+        let custom_art_row_clone = custom_art_row.clone();
         let remove_btn_clone = custom_art_remove.clone();
-        
+
         custom_art_browse.connect_clicked(move |_| {
             let form_inner = form.clone();
+            let row_inner = custom_art_row_clone.clone();
             let remove_btn_inner = remove_btn_clone.clone();
-            
-            let Some(appid) = form_inner.matched_appid.borrow().as_ref().copied() else {
-                return;
-            };
 
-            let Some(root_window) = custom_art_browse_clone.root().and_then(|r| r.downcast::<gtk::Window>().ok()) else {
+            let Some(root_window) = custom_art_browse_clone
+                .root()
+                .and_then(|r| r.downcast::<gtk::Window>().ok())
+            else {
                 return;
             };
 
@@ -97,9 +108,10 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
                 .build();
 
             let filter = gtk::FileFilter::new();
-            filter.set_name(Some("Images (*.png, *.jpg)"));
+            filter.set_name(Some("Images (*.png, *.jpg, *.webp)"));
             filter.add_mime_type("image/png");
             filter.add_mime_type("image/jpeg");
+            filter.add_mime_type("image/webp");
             let filters = gio::ListStore::new::<gtk::FileFilter>();
             filters.append(&filter);
             chooser.set_filters(Some(&filters));
@@ -110,12 +122,32 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
             chooser.open(Some(&root_window), gio::Cancellable::NONE, move |result| {
                 if let Ok(file) = result {
                     if let Some(src_path) = file.path() {
-                        let target_path = browse_covers_dir.join(format!("{}.png", appid));
-
                         let _ = std::fs::create_dir_all(&browse_covers_dir);
+                        let ext = src_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .filter(|e| !e.is_empty())
+                            .unwrap_or("png");
+                        let ts = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0);
+                        let target_path = browse_covers_dir.join(format!("custom_{}.{}", ts, ext));
+
                         if std::fs::copy(&src_path, &target_path).is_ok() {
+                            if let Some(old) = form_inner.custom_cover.borrow_mut().take() {
+                                let old_path = std::path::Path::new(&old);
+                                if old_path.starts_with(&browse_covers_dir) && old_path.is_file() {
+                                    let _ = std::fs::remove_file(old_path);
+                                }
+                            }
+                            let target_str = target_path.to_string_lossy().to_string();
+                            row_inner.set_subtitle(&target_str);
+                            *form_inner.custom_cover.borrow_mut() = Some(target_str);
                             remove_btn_inner.set_visible(true);
-                            toast_target.add_toast(adw::Toast::new("Custom cover art applied successfully!"));
+                            toast_target.add_toast(adw::Toast::new(
+                                "Custom cover art applied! Click Save to keep.",
+                            ));
                         }
                     }
                 }
@@ -125,29 +157,32 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
     // --- Connect Custom Art Remove Button Click Event ---
     {
         let form = form.clone();
+        let custom_art_row_clone = custom_art_row.clone();
         let custom_art_remove_clone = custom_art_remove.clone();
         let remove_covers_dir = form.covers_dir.clone();
         custom_art_remove.connect_clicked(move |_| {
-            if let Some(appid) = form.matched_appid.borrow().as_ref().copied() {
-                let target_path = remove_covers_dir.join(format!("{}.png", appid));
-
-                if target_path.is_file() {
-                    let _ = std::fs::remove_file(target_path);
+            if let Some(old) = form.custom_cover.borrow_mut().take() {
+                let old_path = std::path::Path::new(&old);
+                if old_path.starts_with(&remove_covers_dir) && old_path.is_file() {
+                    let _ = std::fs::remove_file(old_path);
                 }
-
-                custom_art_remove_clone.set_visible(false);
-                form.toast_overlay.add_toast(adw::Toast::new(
-                    "Custom cover art removed! Online cover will reload on Save.",
-                ));
             }
+            if let Some(appid) = form.matched_appid.borrow().as_ref().copied() {
+                let legacy_path = remove_covers_dir.join(format!("{}.png", appid));
+                if legacy_path.is_file() {
+                    let _ = std::fs::remove_file(legacy_path);
+                }
+            }
+            custom_art_row_clone.set_subtitle("Works for any game — select an image from disk");
+            custom_art_remove_clone.set_visible(false);
+            form.toast_overlay
+                .add_toast(adw::Toast::new("Custom cover art removed."));
         });
     }
     let search_entry_trig = search_entry.clone();
     let search_btn_trig = search_btn.clone();
     let search_results_trig = search_results.clone();
     let match_row_trig = match_row.clone();
-    let custom_art_row_trig = custom_art_row.clone();
-    let custom_art_remove_trig = custom_art_remove.clone();
     let form_trig = form.clone();
     let search_trigger = move || {
         let query = search_entry_trig.text().trim().to_string();
@@ -162,8 +197,6 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
 
         let search_results = search_results_trig.clone();
         let match_row = match_row_trig.clone();
-        let custom_art_row = custom_art_row_trig.clone();
-        let custom_art_remove = custom_art_remove_trig.clone();
         let search_btn = search_btn_trig.clone();
         let form = form_trig.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
@@ -171,7 +204,7 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
                 return glib::ControlFlow::Continue;
             };
             search_btn.set_sensitive(true);
-            populate_results(&search_results, &match_row, &custom_art_row, &custom_art_remove, &form, &matches);
+            populate_results(&search_results, &match_row, &form, &matches);
             glib::ControlFlow::Break
         });
     };
@@ -184,12 +217,9 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
     {
         let form = form.clone();
         let match_row = match_row.clone();
-        let custom_art_row = custom_art_row.clone();
-        let custom_art_remove = custom_art_remove.clone();
-        let clear_covers_dir = form.covers_dir.clone();
         match_clear.connect_clicked(move |_| {
             *form.matched_appid.borrow_mut() = None;
-            set_match_display(&match_row, &custom_art_row, &custom_art_remove, &clear_covers_dir, None, None);
+            set_match_display(&match_row, None, None);
         });
     }
 
@@ -199,8 +229,6 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
 fn populate_results(
     search_results: &gtk::ListBox,
     match_row: &adw::ActionRow,
-    custom_art_row: &adw::ActionRow,
-    custom_art_remove: &gtk::Button,
     form: &Rc<FormState>,
     matches: &[SteamGameMatch],
 ) {
@@ -218,12 +246,9 @@ fn populate_results(
         let form = form.clone();
         let row_results = search_results.clone();
         let match_row = match_row.clone();
-        let custom_art_row = custom_art_row.clone();
-        let custom_art_remove = custom_art_remove.clone();
-        let populate_covers_dir = form.covers_dir.clone();
         row.connect_activated(move |_| {
             *form.matched_appid.borrow_mut() = Some(id);
-            set_match_display(&match_row, &custom_art_row, &custom_art_remove, &populate_covers_dir, Some(id), Some(&name));
+            set_match_display(&match_row, Some(id), Some(&name));
             row_results.set_visible(false);
         });
 
@@ -232,29 +257,20 @@ fn populate_results(
     search_results.set_visible(!matches.is_empty());
 }
 
-fn set_match_display(match_row: &adw::ActionRow,custom_art_row: &adw::ActionRow, custom_art_remove: &gtk::Button, covers_dir: &std::path::Path, appid: Option<u64>, name: Option<&str>) {
+fn set_match_display(match_row: &adw::ActionRow, appid: Option<u64>, name: Option<&str>) {
     match (appid, name) {
         (Some(id), Some(n)) => {
             match_row.set_title(&format!("Matched: {}", n));
             match_row.set_subtitle(&format!("Steam AppID {}", id));
             match_row.set_visible(true);
-            custom_art_row.set_visible(true);
-            let local_custom_path = covers_dir.join(format!("{}.png", id));
-            custom_art_remove.set_visible(local_custom_path.is_file());
         }
         (Some(id), None) => {
             match_row.set_title(&format!("Matched AppID {}", id));
             match_row.set_subtitle("Cover art and ProtonDB rating enabled");
             match_row.set_visible(true);
-            custom_art_row.set_visible(true);
-
-            let local_custom_path = covers_dir.join(format!("{}.png", id));
-            custom_art_remove.set_visible(local_custom_path.is_file());
         }
         (None, _) => {
             match_row.set_visible(false);
-            custom_art_row.set_visible(false);
-            custom_art_remove.set_visible(false);
         }
     }
 }

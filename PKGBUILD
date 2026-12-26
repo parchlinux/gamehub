@@ -1,6 +1,6 @@
 # Maintainer: Parch Linux
 pkgname=gamehub
-pkgver=0.5.0
+pkgver=0.6.0
 pkgrel=1
 pkgdesc="Parch Linux Game Hub - native Linux game launcher and gaming environment manager"
 arch=('x86_64')

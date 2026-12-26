@@ -6,10 +6,10 @@ A native GTK4 / Libadwaita game launcher and gaming environment manager for Parc
 
 ### Features
 
-- **Unified Game Library**: Manage custom Proton games (`umu-launcher`), Heroic games (Sideload, Epic/Legendary, and GOG with linked prefixes and optional prefix move), Steam games (one-click launch), and native Linux games
-- **Per-Game Optimizer**: Per-game overrides for MangoHud, Proton FSR, Wayland Proton, Gamescope (resolution & FPS limit), custom environment variables, `winecfg`, Winetricks, and shader cache cleanup
-- **Auto-Discovery & Steam Metadata**: Automatically detects installed Steam, Heroic, and native Linux games, intelligently matches Steam AppIDs, and uses Steam covers, Heroic artwork, or native `.desktop` icons
-- **Custom Groups, Filters & Sort**: Organize games into editable color-coded groups from the sidebar, right-click cards for quick actions, and filter/sort by source, name, last played, or playtime
+- **Unified Game Library**: Manage custom Proton/Wine games (`umu-launcher`, Lutris Wine, system Wine), Heroic games (Sideload, Epic/Legendary, and GOG), Lutris games (with linked prefixes), Steam games (one-click launch), and native Linux games
+- **Per-Game Optimizer & Prefix Tools**: Per-game overrides for Dedicated GPU, DLSS/NVAPI, HDR, Esync/Fsync, MangoHud, Proton FSR, Wayland Proton, Gamescope (resolution & FPS limit), custom environment variables, `Run EXE in Prefix`, Quick Winetricks Runtimes (`vcrun2022`, `d3dcompiler_47`, `dotnet48`, `corefonts`), `winecfg`, Save Backups (`.tar.gz`), and shader cache cleanup
+- **Auto-Discovery & Metadata**: Automatically detects installed Steam, Heroic, Lutris, and native Linux games, supports standalone custom cover art for any game, and links directly to ProtonDB and PCGamingWiki
+- **Favorites, Hidden Games, Groups & Shortcuts**: Star favorites, hide/unhide entries, organize into editable color-coded sidebar groups, add `.desktop` App Menu shortcuts, and filter/sort by source, name, last played, or playtime
 - **Compatibility & Proton Tools**: Browse, install, and manage GE-Proton, Proton-CachyOS, GE-Proton-RTSP, DXVK, and VKD3D-Proton alongside Steam's compatibility folders
 - **ProtonDB Compatibility Checker**: Verify game ratings and compare system hardware against minimum/recommended requirements
 - **Dedicated Steam Gaming Session**: Check and configure Steam, Gamescope, dedicated `steam` user, Big Picture autostart, and gaming optimizations

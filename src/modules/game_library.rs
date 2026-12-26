@@ -12,6 +12,7 @@ pub enum GameSource {
     Heroic,
     Steam,
     Native,
+    Lutris,
 }
 
 /// Per-game override for global launch options (MangoHud, FSR, Wayland).
@@ -113,6 +114,20 @@ pub struct GameEntry {
     pub icon_name: Option<String>,
     #[serde(default)]
     pub heroic_cover: Option<String>,
+    #[serde(default)]
+    pub custom_cover: Option<String>,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub use_dgpu: bool,
+    #[serde(default)]
+    pub enable_nvapi: bool,
+    #[serde(default)]
+    pub enable_hdr: bool,
+    #[serde(default)]
+    pub esync_fsync: TriState,
 }
 
 impl GameEntry {

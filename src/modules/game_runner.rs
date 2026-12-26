@@ -132,7 +132,54 @@ impl GameRunner {
                 }
             }
         }
+        // Lutris Wine runners.
+        for dir in ProtonManager::lutris_wine_dirs() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() && path.join("bin/wine").is_file() {
+                        let raw_name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let label = format!("Wine: {}", raw_name);
+                        if !raw_name.is_empty() && !seen.contains(&label) {
+                            seen.push(label.clone());
+                            result.push(InstalledVersion {
+                                version: label,
+                                path,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        // System Wine fallback.
+        if Self::which("wine") && !seen.iter().any(|s| s == "System Wine") {
+            result.push(InstalledVersion {
+                version: "System Wine".to_string(),
+                path: PathBuf::from("/usr/bin/wine"),
+            });
+        }
         result
+    }
+
+    fn is_wine_runner(version: &str) -> bool {
+        version == "System Wine" || version.starts_with("Wine: ")
+    }
+
+    fn wine_binary(inst: &InstalledVersion) -> PathBuf {
+        if inst.version == "System Wine" {
+            PathBuf::from("wine")
+        } else {
+            let bin = inst.path.join("bin/wine");
+            if bin.is_file() {
+                bin
+            } else {
+                PathBuf::from("wine")
+            }
+        }
     }
 
     /// Resolve the Proton build to use: the named version if present,
@@ -240,6 +287,7 @@ impl GameRunner {
         let use_mangohud = game.mangohud.resolve(cfg.default_mangohud());
         let use_fsr = game.fsr.resolve(cfg.enable_fsr());
         let use_wayland = game.wayland.resolve(cfg.enable_wayland_proton());
+        let use_esync_fsync = game.esync_fsync.resolve(cfg.esync_fsync());
         let use_gamescope = game.use_gamescope && Self::which("gamescope");
 
         let mut cmd = if is_native {
@@ -262,17 +310,27 @@ impl GameRunner {
             if use_mangohud {
                 c.env("MANGOHUD", "1");
             }
+            if game.use_dgpu {
+                c.env("DRI_PRIME", "1")
+                    .env("__NV_PRIME_RENDER_OFFLOAD", "1")
+                    .env("__GLX_VENDOR_LIBRARY_NAME", "nvidia");
+            }
             Self::apply_custom_env(&mut c, &game.env_vars);
             c
         } else {
-            if !Self::umu_available() {
+            // None means "Automatic": uses configured default Proton or umu-managed build.
+            let proton = Self::resolve_proton(game.proton_version.as_deref());
+            let using_plain_wine = proton
+                .as_ref()
+                .map(|p| Self::is_wine_runner(&p.version))
+                .unwrap_or(false);
+
+            if !using_plain_wine && !Self::umu_available() {
                 return Err(
                     "umu-run was not found. Install umu-launcher (pacman -S umu-launcher) and try again."
                         .to_string(),
                 );
             }
-            // None means "Automatic": uses configured default Proton or umu-managed build.
-            let proton = Self::resolve_proton(game.proton_version.as_deref());
 
             let prefix_dir = game.prefix_dir();
             std::fs::create_dir_all(&prefix_dir)
@@ -286,7 +344,15 @@ impl GameRunner {
             if use_gamemode {
                 argv.push("gamemoderun".into());
             }
-            argv.push("umu-run".into());
+            if using_plain_wine {
+                let wine_bin = proton
+                    .as_ref()
+                    .map(Self::wine_binary)
+                    .unwrap_or_else(|| PathBuf::from("wine"));
+                argv.push(wine_bin.to_string_lossy().to_string());
+            } else {
+                argv.push("umu-run".into());
+            }
             argv.push(exe_path.to_string_lossy().to_string());
             argv.extend(game.args.clone());
 
@@ -295,8 +361,17 @@ impl GameRunner {
                 .stdout(Stdio::from(log_file.try_clone().map_err(|e| e.to_string())?))
                 .stderr(Stdio::from(log_file))
                 .env("WINEPREFIX", &prefix_dir);
-            if let Some(ref proton) = proton {
-                c.env("PROTONPATH", &proton.path);
+            if !using_plain_wine {
+                if let Some(ref proton) = proton {
+                    c.env("PROTONPATH", &proton.path);
+                }
+                c.env(
+                    "GAMEID",
+                    game.steam_appid
+                        .map(|id| format!("umu-{}", id))
+                        .unwrap_or_else(|| "umu-0".to_string()),
+                )
+                .env("PROTON_VERB", "waitforexitandrun");
             }
             if use_mangohud {
                 c.env("MANGOHUD", "1");
@@ -307,14 +382,22 @@ impl GameRunner {
             if use_wayland {
                 c.env("PROTON_ENABLE_WAYLAND", "1");
             }
-            c.env(
-                "GAMEID",
-                game.steam_appid
-                    .map(|id| format!("umu-{}", id))
-                    .unwrap_or_else(|| "umu-0".to_string()),
-            )
-            .env("PROTON_VERB", "waitforexitandrun")
-            .process_group(0);
+            if !use_esync_fsync {
+                c.env("PROTON_NO_ESYNC", "1").env("PROTON_NO_FSYNC", "1");
+            }
+            if game.use_dgpu {
+                c.env("DRI_PRIME", "1")
+                    .env("__NV_PRIME_RENDER_OFFLOAD", "1")
+                    .env("__GLX_VENDOR_LIBRARY_NAME", "nvidia");
+            }
+            if game.enable_nvapi {
+                c.env("PROTON_ENABLE_NVAPI", "1")
+                    .env("DXVK_ENABLE_NVAPI", "1");
+            }
+            if game.enable_hdr {
+                c.env("DXVK_HDR", "1").env("ENABLE_HDR_WSI", "1");
+            }
+            c.process_group(0);
             Self::apply_custom_env(&mut c, &game.env_vars);
             c
         };
@@ -462,32 +545,50 @@ impl GameRunner {
             return rows;
         }
 
-        match Self::which_detail("umu-run") {
-            Some(path) => rows.push(CheckRow {
-                item: "umu-launcher",
-                verdict: CheckVerdict::Pass,
-                detail: format!("umu-run found at {}", path),
-            }),
-            None => rows.push(CheckRow {
-                item: "umu-launcher",
-                verdict: CheckVerdict::Fail,
-                detail: "umu-run not found — install it with: pkexec pacman -S umu-launcher"
-                    .to_string(),
-            }),
-        }
+        let proton = Self::resolve_proton(game.proton_version.as_deref());
+        let using_plain_wine = proton
+            .as_ref()
+            .map(|p| Self::is_wine_runner(&p.version))
+            .unwrap_or(false);
 
-        match Self::resolve_proton(game.proton_version.as_deref()) {
-            Some(proton) => rows.push(CheckRow {
-                item: "Proton build",
+        if using_plain_wine {
+            let wine_bin = proton
+                .as_ref()
+                .map(Self::wine_binary)
+                .unwrap_or_else(|| PathBuf::from("wine"));
+            rows.push(CheckRow {
+                item: "Wine runner",
                 verdict: CheckVerdict::Pass,
-                detail: format!("{} ({})", proton.version, proton.path.display()),
-            }),
-            None => rows.push(CheckRow {
-                item: "Proton build",
-                verdict: CheckVerdict::Pass,
-                detail: "Automatic — umu-launcher will use its own UMU-Proton (downloaded on first launch)"
-                    .to_string(),
-            }),
+                detail: format!("{}", wine_bin.display()),
+            });
+        } else {
+            match Self::which_detail("umu-run") {
+                Some(path) => rows.push(CheckRow {
+                    item: "umu-launcher",
+                    verdict: CheckVerdict::Pass,
+                    detail: format!("umu-run found at {}", path),
+                }),
+                None => rows.push(CheckRow {
+                    item: "umu-launcher",
+                    verdict: CheckVerdict::Fail,
+                    detail: "umu-run not found — install it with: pkexec pacman -S umu-launcher"
+                        .to_string(),
+                }),
+            }
+
+            match proton {
+                Some(proton) => rows.push(CheckRow {
+                    item: "Proton build",
+                    verdict: CheckVerdict::Pass,
+                    detail: format!("{} ({})", proton.version, proton.path.display()),
+                }),
+                None => rows.push(CheckRow {
+                    item: "Proton build",
+                    verdict: CheckVerdict::Pass,
+                    detail: "Automatic — umu-launcher will use its own UMU-Proton (downloaded on first launch)"
+                        .to_string(),
+                }),
+            }
         }
 
         if PathBuf::from(&game.exe_path).is_file() {
@@ -575,17 +676,169 @@ impl GameRunner {
             .any(|r| matches!(r.verdict, CheckVerdict::Fail))
     }
 
-    /// Shell command that opens `winecfg` inside the game's Proton prefix.
+    /// Shell command that opens `winecfg` inside the game's Proton/Wine prefix.
     pub fn winecfg_command(game: &GameEntry) -> String {
+        Self::run_exe_in_prefix_command(game, "winecfg")
+    }
+
+    /// Shell command to run any `.exe` (or `winecfg`) inside this game's prefix.
+    pub fn run_exe_in_prefix_command(game: &GameEntry, exe: &str) -> String {
+        let prefix = game.prefix_dir();
+        let proton = Self::resolve_proton(game.proton_version.as_deref());
+        let using_plain_wine = proton
+            .as_ref()
+            .map(|p| Self::is_wine_runner(&p.version))
+            .unwrap_or(false);
+        if using_plain_wine {
+            let wine_bin = proton
+                .as_ref()
+                .map(Self::wine_binary)
+                .unwrap_or_else(|| PathBuf::from("wine"));
+            format!(
+                "mkdir -p {prefix} && WINEPREFIX={prefix} {wine} {exe}",
+                prefix = shell_escape(&prefix.to_string_lossy()),
+                wine = shell_escape(&wine_bin.to_string_lossy()),
+                exe = shell_escape(exe),
+            )
+        } else {
+            let proton_part = match proton {
+                Some(p) => format!("PROTONPATH={} ", shell_escape(&p.path.to_string_lossy())),
+                None => String::new(),
+            };
+            format!(
+                "mkdir -p {prefix} && WINEPREFIX={prefix} {proton_part}GAMEID=umu-0 umu-run {exe}",
+                prefix = shell_escape(&prefix.to_string_lossy()),
+                exe = shell_escape(exe),
+            )
+        }
+    }
+
+    /// Quietly install a winetricks verb preset (e.g. `vcrun2022 d3dcompiler_47`) into the prefix.
+    pub fn winetricks_preset_command(game: &GameEntry, verbs: &str) -> String {
         let prefix = game.prefix_dir();
         let proton_part = match Self::resolve_proton(game.proton_version.as_deref()) {
-            Some(proton) => format!("PROTONPATH='{}' ", shell_escape(&proton.path.to_string_lossy())),
-            None => String::new(),
+            Some(p) if !Self::is_wine_runner(&p.version) => {
+                format!("PROTONPATH={} ", shell_escape(&p.path.to_string_lossy()))
+            }
+            _ => String::new(),
         };
         format!(
-            "WINEPREFIX='{prefix}' {proton_part}GAMEID=umu-0 umu-run winecfg",
+            "mkdir -p {prefix} && WINEPREFIX={prefix} {proton_part}GAMEID=umu-0 umu-run winetricks -q {verbs}",
             prefix = shell_escape(&prefix.to_string_lossy()),
+            verbs = verbs,
         )
+    }
+
+    /// Archive Windows user save folders from the game's prefix into `dest_dir/<game>-saves-<ts>.tar.gz`.
+    pub fn backup_saves(game: &GameEntry, dest_dir: &std::path::Path) -> Result<PathBuf, String> {
+        let prefix = game.prefix_dir();
+        let users_dir = prefix.join("drive_c/users");
+        if !users_dir.is_dir() {
+            return Err("Wine prefix user folder does not exist yet".to_string());
+        }
+        let mut rel_targets = Vec::new();
+        if let Ok(users) = std::fs::read_dir(&users_dir) {
+            for user in users.flatten() {
+                let uname = user.file_name().to_string_lossy().to_string();
+                if uname == "Public" {
+                    continue;
+                }
+                for sub in ["Saved Games", "Documents", "AppData/LocalLow", "AppData/Roaming"] {
+                    let candidate = user.path().join(sub);
+                    if candidate.is_dir() {
+                        rel_targets.push(format!("drive_c/users/{}/{}", uname, sub));
+                    }
+                }
+            }
+        }
+        if rel_targets.is_empty() {
+            return Err("No save folders found inside this prefix".to_string());
+        }
+        std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let archive_path = dest_dir.join(format!("{}-saves-{}.tar.gz", game.id, ts));
+        let status = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive_path)
+            .arg("-C")
+            .arg(&prefix)
+            .args(&rel_targets)
+            .status()
+            .map_err(|e| format!("Failed to run tar: {}", e))?;
+        if status.success() {
+            Ok(archive_path)
+        } else {
+            Err("tar failed while creating save backup".to_string())
+        }
+    }
+
+    /// Create a desktop entry in `~/.local/share/applications/gamehub-<id>.desktop`.
+    pub fn create_desktop_shortcut(game: &GameEntry) -> Result<PathBuf, String> {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        let apps_dir = PathBuf::from(&home).join(".local/share/applications");
+        std::fs::create_dir_all(&apps_dir).map_err(|e| e.to_string())?;
+        let desktop_path = apps_dir.join(format!("gamehub-{}.desktop", game.id));
+
+        let exec_line = match game.source {
+            GameSource::Steam => {
+                let appid = game
+                    .steam_appid
+                    .ok_or_else(|| "Steam game is missing AppID".to_string())?;
+                format!("steam -applaunch {}", appid)
+            }
+            GameSource::Native => {
+                let mut parts = vec![shell_escape(&game.exe_path)];
+                for a in &game.args {
+                    parts.push(shell_escape(a));
+                }
+                parts.join(" ")
+            }
+            GameSource::Custom | GameSource::Heroic | GameSource::Lutris => {
+                let prefix = game.prefix_dir();
+                let proton_part = match Self::resolve_proton(game.proton_version.as_deref()) {
+                    Some(p) if !Self::is_wine_runner(&p.version) => {
+                        format!("PROTONPATH={} ", shell_escape(&p.path.to_string_lossy()))
+                    }
+                    _ => String::new(),
+                };
+                let mut args_part = String::new();
+                for a in &game.args {
+                    args_part.push(' ');
+                    args_part.push_str(&shell_escape(a));
+                }
+                format!(
+                    "env WINEPREFIX={} {}GAMEID=umu-0 umu-run {}{}",
+                    shell_escape(&prefix.to_string_lossy()),
+                    proton_part,
+                    shell_escape(&game.exe_path),
+                    args_part
+                )
+            }
+        };
+
+        let icon_line = game
+            .icon_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("applications-games");
+        let workdir_line = game
+            .workdir
+            .as_deref()
+            .map(|w| format!("Path={}\n", w))
+            .unwrap_or_default();
+
+        let content = format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\n{workdir}Icon={icon}\nCategories=Game;\n",
+            name = game.name,
+            exec = exec_line,
+            workdir = workdir_line,
+            icon = icon_line,
+        );
+        std::fs::write(&desktop_path, content).map_err(|e| e.to_string())?;
+        Ok(desktop_path)
     }
 
     /// Clear DXVK/VKD3D/Steam shader cache files for a game. Returns number of entries removed.
@@ -633,11 +886,11 @@ impl GameRunner {
     pub fn winetricks_command(game: &GameEntry) -> Result<String, String> {
         let prefix = game.prefix_dir();
         let proton_part = match Self::resolve_proton(game.proton_version.as_deref()) {
-            Some(proton) => format!("PROTONPATH='{}' ", shell_escape(&proton.path.to_string_lossy())),
+            Some(proton) => format!("PROTONPATH={} ", shell_escape(&proton.path.to_string_lossy())),
             None => String::new(),
         };
         Ok(format!(
-            "WINEPREFIX='{prefix}' {proton_part}GAMEID=umu-0 umu-run winetricks",
+            "WINEPREFIX={prefix} {proton_part}GAMEID=umu-0 umu-run winetricks",
             prefix = shell_escape(&prefix.to_string_lossy()),
         ))
     }

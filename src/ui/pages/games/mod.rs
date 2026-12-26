@@ -67,8 +67,10 @@ pub(super) fn update_header_for_group(state: &State) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SourceFilter {
     All,
+    Favorites,
     Steam,
     Heroic,
+    Lutris,
     Native,
     Custom,
 }
@@ -85,6 +87,7 @@ pub struct PageState {
     pub(super) selected_group: Rc<RefCell<Option<String>>>,
     pub(super) source_filter: Rc<RefCell<SourceFilter>>,
     pub(super) sort_mode: Rc<RefCell<SortMode>>,
+    pub(super) show_hidden: Rc<RefCell<bool>>,
     pub(super) on_groups_changed: Rc<dyn Fn()>,
     pub(super) tiers: Rc<RefCell<HashMap<u64, String>>>,
     pub(super) covers: Rc<RefCell<HashMap<u64, PathBuf>>>,
@@ -216,16 +219,36 @@ pub fn new(
         .css_classes(["linked"])
         .build();
     let filter_all = gtk::ToggleButton::builder().label("All").active(true).build();
+    let filter_fav = gtk::ToggleButton::builder()
+        .label("Favorites")
+        .group(&filter_all)
+        .build();
     let filter_steam = gtk::ToggleButton::builder().label("Steam").group(&filter_all).build();
     let filter_heroic = gtk::ToggleButton::builder().label("Heroic").group(&filter_all).build();
+    let filter_lutris = gtk::ToggleButton::builder().label("Lutris").group(&filter_all).build();
     let filter_native = gtk::ToggleButton::builder().label("Linux").group(&filter_all).build();
     let filter_custom = gtk::ToggleButton::builder().label("Custom").group(&filter_all).build();
-    for b in [&filter_all, &filter_steam, &filter_heroic, &filter_native, &filter_custom] {
+    for b in [
+        &filter_all,
+        &filter_fav,
+        &filter_steam,
+        &filter_heroic,
+        &filter_lutris,
+        &filter_native,
+        &filter_custom,
+    ] {
         filter_group_box.append(b);
     }
 
     let filter_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     filter_spacer.set_hexpand(true);
+
+    let show_hidden_btn = gtk::ToggleButton::builder()
+        .icon_name("view-reveal-symbolic")
+        .tooltip_text("Show hidden games")
+        .css_classes(["flat"])
+        .valign(gtk::Align::Center)
+        .build();
 
     let sort_model = gtk::StringList::new(&["Sort: Name", "Sort: Last Played", "Sort: Playtime"]);
     let sort_dropdown = gtk::DropDown::builder()
@@ -235,6 +258,7 @@ pub fn new(
 
     filter_bar.append(&filter_group_box);
     filter_bar.append(&filter_spacer);
+    filter_bar.append(&show_hidden_btn);
     filter_bar.append(&sort_dropdown);
     grid_content.append(&filter_bar);
 
@@ -309,6 +333,7 @@ pub fn new(
         selected_group: Rc::new(RefCell::new(None)),
         source_filter: Rc::new(RefCell::new(SourceFilter::All)),
         sort_mode: Rc::new(RefCell::new(SortMode::Name)),
+        show_hidden: Rc::new(RefCell::new(false)),
         on_groups_changed,
         tiers: Rc::new(RefCell::new(HashMap::new())),
         covers: Rc::new(RefCell::new(HashMap::new())),
@@ -393,8 +418,10 @@ pub fn new(
 
     for (btn, filter_val) in [
         (&filter_all, SourceFilter::All),
+        (&filter_fav, SourceFilter::Favorites),
         (&filter_steam, SourceFilter::Steam),
         (&filter_heroic, SourceFilter::Heroic),
+        (&filter_lutris, SourceFilter::Lutris),
         (&filter_native, SourceFilter::Native),
         (&filter_custom, SourceFilter::Custom),
     ] {
@@ -404,6 +431,14 @@ pub fn new(
                 *st.source_filter.borrow_mut() = filter_val;
                 grid::rebuild_grid(&st);
             }
+        });
+    }
+
+    {
+        let st = state.clone();
+        show_hidden_btn.connect_toggled(move |b| {
+            *st.show_hidden.borrow_mut() = b.is_active();
+            grid::rebuild_grid(&st);
         });
     }
 
@@ -551,6 +586,7 @@ pub(super) fn auto_import(state: &State, notify_if_none: bool) {
     std::thread::spawn(move || {
         let mut all = Vec::new();
         all.extend(crate::modules::importers::discover_heroic_games());
+        all.extend(crate::modules::importers::discover_lutris_games());
         all.extend(crate::modules::importers::discover_steam_games());
         all.extend(crate::modules::importers::discover_native_games());
         let _ = tx.send(all);
@@ -632,6 +668,7 @@ pub(super) fn show_manage_group_dialog(state: &State, parent: &gtk::Window, grou
             let source_label = match game.source {
                 crate::modules::game_library::GameSource::Steam => "Steam",
                 crate::modules::game_library::GameSource::Heroic => "Heroic",
+                crate::modules::game_library::GameSource::Lutris => "Lutris",
                 crate::modules::game_library::GameSource::Native => "Native Linux",
                 crate::modules::game_library::GameSource::Custom => "Custom",
             };

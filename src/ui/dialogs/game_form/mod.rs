@@ -19,6 +19,7 @@ pub(super) struct FormState {
     pub(super) exe_path: Rc<RefCell<String>>,
     pub(super) workdir: Rc<RefCell<Option<String>>>,
     pub(super) matched_appid: Rc<RefCell<Option<u64>>>,
+    pub(super) custom_cover: Rc<RefCell<Option<String>>>,
     pub(super) name_row: adw::EntryRow,
     pub(super) exe_row: adw::ActionRow,
     pub(super) workdir_row: adw::ActionRow,
@@ -75,6 +76,9 @@ pub fn show(
         )),
         workdir: Rc::new(RefCell::new(existing.as_ref().and_then(|g| g.workdir.clone()))),
         matched_appid: Rc::new(RefCell::new(existing.as_ref().and_then(|g| g.steam_appid))),
+        custom_cover: Rc::new(RefCell::new(
+            existing.as_ref().and_then(|g| g.custom_cover.clone()),
+        )),
         name_row: adw::EntryRow::builder()
             .title("Game Name")
             .text(existing.as_ref().map(|g| g.name.as_str()).unwrap_or(""))
@@ -128,9 +132,14 @@ pub fn show(
         let args_row = details.args_row;
         let proton_row = details.proton_row;
         let proton_names = details.proton_names;
+        let platform_row = details.platform_row;
         let group_row = details.group_row;
         let group_ids = details.group_ids;
         let gamemode_row = details.gamemode_row;
+        let dgpu_row = details.dgpu_row;
+        let nvapi_row = details.nvapi_row;
+        let hdr_row = details.hdr_row;
+        let esync_row = details.esync_row;
         let mangohud_row = details.mangohud_row;
         let fsr_row = details.fsr_row;
         let wayland_row = details.wayland_row;
@@ -146,16 +155,31 @@ pub fn show(
                 form.name_row.set_title("Game Name (required)");
                 return;
             }
-            let src_kind = existing
-                .as_ref()
-                .map(|e| e.source.clone())
-                .unwrap_or_default();
+            let src_kind = match existing.as_ref() {
+                Some(e)
+                    if matches!(
+                        e.source,
+                        GameSource::Steam | GameSource::Heroic | GameSource::Lutris
+                    ) =>
+                {
+                    e.source.clone()
+                }
+                _ => {
+                    if platform_row.selected() == 1 {
+                        GameSource::Native
+                    } else {
+                        GameSource::Custom
+                    }
+                }
+            };
             let exe_valid = match src_kind {
                 GameSource::Steam => true,
                 GameSource::Native => {
                     !exe.trim().is_empty() && (Path::new(&exe).is_file() || GameRunner::which(&exe))
                 }
-                GameSource::Custom | GameSource::Heroic => !exe.is_empty() && Path::new(&exe).is_file(),
+                GameSource::Custom | GameSource::Heroic | GameSource::Lutris => {
+                    !exe.is_empty() && Path::new(&exe).is_file()
+                }
             };
             if !exe_valid {
                 toast_overlay.add_toast(adw::Toast::new(
@@ -216,6 +240,13 @@ pub fn show(
                 env_vars,
                 icon_name: existing.as_ref().and_then(|e| e.icon_name.clone()),
                 heroic_cover: existing.as_ref().and_then(|e| e.heroic_cover.clone()),
+                custom_cover: form.custom_cover.borrow().clone(),
+                favorite: existing.as_ref().map(|e| e.favorite).unwrap_or(false),
+                hidden: existing.as_ref().map(|e| e.hidden).unwrap_or(false),
+                use_dgpu: dgpu_row.is_active(),
+                enable_nvapi: nvapi_row.is_active(),
+                enable_hdr: hdr_row.is_active(),
+                esync_fsync: TriState::from_index(esync_row.selected()),
             };
 
             let was_edit = library.borrow().get(&entry.id).is_some();
@@ -238,9 +269,14 @@ struct DetailsWidgets {
     args_row: adw::EntryRow,
     proton_row: adw::ComboRow,
     proton_names: Vec<String>,
+    platform_row: adw::ComboRow,
     group_row: adw::ComboRow,
     group_ids: Vec<Option<String>>,
     gamemode_row: adw::SwitchRow,
+    dgpu_row: adw::SwitchRow,
+    nvapi_row: adw::SwitchRow,
+    hdr_row: adw::SwitchRow,
+    esync_row: adw::ComboRow,
     mangohud_row: adw::ComboRow,
     fsr_row: adw::ComboRow,
     wayland_row: adw::ComboRow,
@@ -264,6 +300,22 @@ fn details_group(
         .build();
 
     group.add(&form.name_row);
+
+    let platform_model = gtk::StringList::new(&["Windows (Proton / Wine)", "Native Linux"]);
+    let is_native_initial = existing
+        .map(|g| g.source == GameSource::Native)
+        .unwrap_or(false);
+    let show_platform_row = existing
+        .map(|g| matches!(g.source, GameSource::Custom | GameSource::Native))
+        .unwrap_or(true);
+    let platform_row = adw::ComboRow::builder()
+        .title("Platform")
+        .subtitle("Choose whether this executable runs via Proton/Wine or natively")
+        .model(&platform_model)
+        .selected(if is_native_initial { 1 } else { 0 })
+        .visible(show_platform_row)
+        .build();
+    group.add(&platform_row);
 
     let exe_browse = gtk::Button::builder()
         .label("Browse…")
@@ -302,6 +354,16 @@ fn details_group(
     }
     if protons.is_empty() {
         proton_row.set_subtitle("No local builds — Automatic lets umu-launcher manage UMU-Proton");
+    }
+    let show_proton = existing
+        .map(|g| matches!(g.source, GameSource::Custom | GameSource::Heroic | GameSource::Lutris))
+        .unwrap_or(true);
+    proton_row.set_visible(show_proton);
+    {
+        let proton_row_toggle = proton_row.clone();
+        platform_row.connect_selected_notify(move |row| {
+            proton_row_toggle.set_visible(row.selected() == 0);
+        });
     }
     group.add(&proton_row);
 
@@ -378,11 +440,36 @@ fn details_group(
         .text(existing.map(|g| g.env_vars.join(" ")).unwrap_or_default())
         .build();
 
+    let dgpu_row = adw::SwitchRow::builder()
+        .title("Prefer Dedicated GPU")
+        .subtitle("Force discrete GPU (DRI_PRIME=1 / NVIDIA offload)")
+        .active(existing.map(|g| g.use_dgpu).unwrap_or(false))
+        .build();
+    let nvapi_row = adw::SwitchRow::builder()
+        .title("Enable DLSS / NVAPI")
+        .subtitle("Expose NVIDIA NVAPI & DLSS to Proton/DXVK")
+        .active(existing.map(|g| g.enable_nvapi).unwrap_or(false))
+        .build();
+    let hdr_row = adw::SwitchRow::builder()
+        .title("Enable HDR")
+        .subtitle("Sets DXVK_HDR=1 and ENABLE_HDR_WSI=1")
+        .active(existing.map(|g| g.enable_hdr).unwrap_or(false))
+        .build();
+    let esync_row = adw::ComboRow::builder()
+        .title("Esync / Fsync")
+        .model(&tri_model())
+        .selected(existing.map(|g| g.esync_fsync.to_index()).unwrap_or(0))
+        .build();
+
     let perf_row = adw::ExpanderRow::builder()
         .title("Performance & Compatibility Overrides")
-        .subtitle("MangoHud, FSR, Wayland, Gamescope, and custom environment variables")
+        .subtitle("GPU, HDR, NVAPI, MangoHud, FSR, Wayland, Gamescope, and env vars")
         .expanded(false)
         .build();
+    perf_row.add_row(&dgpu_row);
+    perf_row.add_row(&nvapi_row);
+    perf_row.add_row(&hdr_row);
+    perf_row.add_row(&esync_row);
     perf_row.add_row(&mangohud_row);
     perf_row.add_row(&fsr_row);
     perf_row.add_row(&wayland_row);
@@ -460,9 +547,14 @@ fn details_group(
         args_row,
         proton_row,
         proton_names,
+        platform_row,
         group_row,
         group_ids,
         gamemode_row,
+        dgpu_row,
+        nvapi_row,
+        hdr_row,
+        esync_row,
         mangohud_row,
         fsr_row,
         wayland_row,

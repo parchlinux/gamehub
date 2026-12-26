@@ -5,6 +5,22 @@ All notable changes to Parch Linux Gamehub will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-26
+
+### Added
+
+- **Wine & Proton Enhancements**:
+  - **Run EXE in Prefix**: Launch installers, mod managers, or patchers directly inside a game's Wine prefix via `umu-run` or Wine.
+  - **Quick Winetricks Runtimes**: One-click `vcrun2022`, `d3dcompiler_47`, `dotnet48`, and `corefonts` installers inside Game Details.
+  - **Plain Wine & Lutris Wine Runners**: `GameRunner` now detects Lutris Wine runners and system `wine` alongside Proton builds.
+  - **Per-Game Hardware & Graphics Overrides**: Added Dedicated GPU (`DRI_PRIME=1` / NVIDIA offload), DLSS / NVAPI (`PROTON_ENABLE_NVAPI=1`, `DXVK_ENABLE_NVAPI=1`), HDR (`DXVK_HDR=1`, `ENABLE_HDR_WSI=1`), and per-game Esync/Fsync `TriState`.
+- **Library, Artwork & Discovery**:
+  - **Lutris Importer**: Auto-discovers installed Lutris games (`~/.local/share/lutris/games/*.yml` and Flatpak Lutris) and links their Wine prefixes.
+  - **Standalone Custom Cover Art**: Browse and apply custom cover images for any game (including Native Linux and unmatched games) without needing a Steam AppID.
+  - **Favorites & Hide Game**: Favorite toggle and filter pill (`★` indicator, detail star button, context menu) plus `Hide Game` / `Unhide Game` with a `Show Hidden` toggle in the filter bar.
+  - **Save Backups & Desktop Shortcuts**: Archive Windows user save folders from a prefix into `.tar.gz` and create `.desktop` Application Menu shortcuts for any game.
+  - **Platform Selector & Quick Links**: Choose `Windows (Proton / Wine)` vs `Native Linux` when adding games, open **ProtonDB** / **PCGamingWiki** directly from Game Details, and copy logs from the **Launch Log** dialog.
+
 ## [0.5.0] - 2026-12-26
 
 ### Added
