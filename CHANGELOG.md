@@ -5,6 +5,14 @@ All notable changes to Parch Linux Gamehub will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.4] - 2026-12-26
+
+### Fixed
+
+- **Crash when launching Steam games (CS2)**: Fixed a `RefCell already borrowed` panic in `launch_game` caused by calling `library.borrow_mut()` inside an `if let` holding `library.borrow()`.
+- **Game card hover effect**: Replaced `.card.activatable` (which only highlighted the footer underneath opaque cover images) with a full-card border + brightness hover transition spanning both the cover and footer uniformly.
+- **Pango markup warning**: Replaced unescaped `&` in `Clear Cover and Metadata Cache` row title so GTK no longer logs a markup parse warning.
+
 ## [0.4.3] - 2026-12-26
 
 ### Fixed

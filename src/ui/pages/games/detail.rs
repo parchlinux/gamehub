@@ -669,7 +669,8 @@ pub(super) fn launch_game(state: State, game: GameEntry) {
             match result {
                 Ok(()) => {
                     if game.source == GameSource::Steam {
-                        if let Some(mut entry) = state.library.borrow().get(&game.id).cloned() {
+                        let existing = state.library.borrow().get(&game.id).cloned();
+                        if let Some(mut entry) = existing {
                             entry.last_played = Some(now_secs());
                             state.library.borrow_mut().update(entry);
                         }

@@ -46,7 +46,7 @@ fn build_game_card(state: &State, game: &GameEntry) -> gtk::Box {
     let card = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(0)
-        .css_classes(["card", "activatable", "game-card-box"])
+        .css_classes(["card", "game-card-box"])
         .overflow(gtk::Overflow::Hidden)
         .hexpand(true)
         .vexpand(true)

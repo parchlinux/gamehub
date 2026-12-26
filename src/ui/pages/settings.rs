@@ -348,7 +348,7 @@ pub fn new() -> gtk::Box {
     storage_group.add(&open_data_row);
 
     let clear_cache_row = adw::ActionRow::builder()
-        .title("Clear Cover & Metadata Cache")
+        .title("Clear Cover and Metadata Cache")
         .subtitle("Removes cached Steam cover images and ProtonDB responses")
         .activatable(true)
         .build();

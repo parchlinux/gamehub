@@ -29,8 +29,8 @@ fn ensure_app_css() {
     let mut css = String::from(
         "flowboxchild.game-card-child { padding: 0; border-radius: 12px; }\n\
          flowboxchild.game-card-child:hover { background: transparent; }\n\
-         .game-card-box { border-radius: 12px; transition: background-color 180ms ease, box-shadow 180ms ease; }\n\
-         flowboxchild.game-card-child:hover .game-card-box { box-shadow: inset 0 0 0 1px alpha(currentColor, 0.2); }\n",
+         .game-card-box { border-radius: 12px; border: 1px solid alpha(currentColor, 0.08); transition: border-color 150ms ease, filter 150ms ease; }\n\
+         flowboxchild.game-card-child:hover .game-card-box { border-color: alpha(currentColor, 0.35); filter: brightness(1.06); }\n",
     );
     for (idx, (_, hex)) in GROUP_COLORS.iter().enumerate() {
         css.push_str(&format!(
