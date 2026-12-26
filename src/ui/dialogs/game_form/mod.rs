@@ -21,7 +21,8 @@ pub(super) struct FormState {
     pub(super) name_row: adw::EntryRow,
     pub(super) exe_row: adw::ActionRow,
     pub(super) workdir_row: adw::ActionRow,
-    pub(super) covers_dir: PathBuf, 
+    pub(super) covers_dir: PathBuf,
+    pub(super) toast_overlay: adw::ToastOverlay,
 }
 
 /// Add/edit dialog for a game entry: executable picker, folder scan for exe
@@ -62,6 +63,8 @@ pub fn show(
 
     let page = adw::PreferencesPage::new();
 
+    let toast_overlay = adw::ToastOverlay::new();
+
     // --- Shared form state ----------------------------------------------------
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let covers_dir = PathBuf::from(home).join(".local/share/gamehub/covers");
@@ -85,6 +88,7 @@ pub fn show(
             .subtitle_lines(0)
             .build(),
         covers_dir,
+        toast_overlay: toast_overlay.clone(),
     });
     let initial_exe = form.exe_path.borrow().clone();
     form.exe_row.set_subtitle(if initial_exe.is_empty() {
@@ -110,7 +114,6 @@ pub fn show(
     // --- Steam match ------------------------------------------------------------
     page.add(&steam_match::group(&form));
 
-    let toast_overlay = adw::ToastOverlay::new();
     toast_overlay.set_child(Some(&page));
     toolbar.set_content(Some(&toast_overlay));
     dialog.set_child(Some(&toolbar));

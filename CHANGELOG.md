@@ -5,6 +5,16 @@ All notable changes to Parch Linux Gamehub will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2026-12-26
+
+### Fixed
+
+- **Terminal dialog exit codes & output draining**: Preserved the real exit status of commands in `terminal.rs` (previously trailing `echo` made every command report success), joined stdout/stderr reader threads before completion, and switched from busy `idle_add_local` polling to 40 ms `timeout_add_local`.
+- **Settings `pkexec` synchronization**: `Performance CPU Governor`, `Gaming Kernel Parameters`, and `Enable Esync/Fsync` now persist their GSettings state only after `terminal::show` succeeds and cleanly revert the switch if authentication fails or is cancelled.
+- **Custom cover art toasts**: Wired `FormState.toast_overlay` in `game_form` so custom cover apply/remove toasts display inside the dialog instead of silently failing.
+- **Proton archive temp isolation**: Downloaded and extracted Proton archives in a private `mktemp -d` directory with `trap` cleanup instead of `/tmp/<asset>`.
+- **Clippy cleanliness**: Resolved all remaining `cargo clippy --all-targets` warnings.
+
 ## [0.4.2] - 2026-12-26
 
 ### Fixed

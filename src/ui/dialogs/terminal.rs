@@ -99,7 +99,7 @@ pub fn show(
 
     std::thread::spawn(move || {
         let wrapped = format!(
-            "{}\necho ''\necho '--- EXIT CODE: $? ---'\n",
+            "{}\n__gamehub_status=$?\necho ''\necho \"--- EXIT CODE: $__gamehub_status ---\"\nexit $__gamehub_status\n",
             cmd
         );
 
@@ -119,7 +119,7 @@ pub fn show(
             }
         };
 
-        if let Some(stdout) = child.stdout.take() {
+        let out_handle = child.stdout.take().map(|stdout| {
             let tx = tx.clone();
             std::thread::spawn(move || {
                 let reader = std::io::BufReader::new(stdout);
@@ -128,10 +128,10 @@ pub fn show(
                         break;
                     }
                 }
-            });
-        }
+            })
+        });
 
-        if let Some(stderr) = child.stderr.take() {
+        let err_handle = child.stderr.take().map(|stderr| {
             let tx = tx.clone();
             std::thread::spawn(move || {
                 let reader = std::io::BufReader::new(stderr);
@@ -140,15 +140,22 @@ pub fn show(
                         break;
                     }
                 }
-            });
-        }
+            })
+        });
 
-        // Wait for command
+        // Wait for command and drain reader threads before reporting completion.
         let success = child
             .wait()
             .ok()
             .map(|s| s.success())
             .unwrap_or(false);
+
+        if let Some(h) = out_handle {
+            let _ = h.join();
+        }
+        if let Some(h) = err_handle {
+            let _ = h.join();
+        }
 
         let _ = tx.send(TermMsg::Done(success));
     });
@@ -158,7 +165,7 @@ pub fn show(
     let text_view_scroll = text_view.clone();
     let mut on_complete = on_complete;
 
-    glib::idle_add_local(move || {
+    glib::timeout_add_local(std::time::Duration::from_millis(40), move || {
         // Drain available output
         while let Ok(msg) = rx.try_recv() {
             match msg {

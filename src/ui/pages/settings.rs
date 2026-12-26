@@ -187,19 +187,43 @@ pub fn new() -> gtk::Box {
         .valign(gtk::Align::Center)
         .active(config.performance_cpu_governor())
         .build();
-    let governor_config = Rc::clone(&config);
-    governor_switch.connect_state_set(move |switch, state| {
-        governor_config.set_performance_cpu_governor(state);
-        if let Some(window) = switch.root().and_then(|r| r.downcast_ref::<gtk::Window>().cloned()) {
-            let cmd = if state {
-                "pkexec bash -c 'echo performance | tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor'"
-            } else {
-                "pkexec bash -c 'echo powersave | tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor'"
-            };
-            terminal::show(&window, "CPU Governor", cmd, None);
-        }
-        glib::Propagation::Proceed
-    });
+    {
+        let governor_config = Rc::clone(&config);
+        let reverting = Rc::new(std::cell::Cell::new(false));
+        governor_switch.connect_state_set(move |switch, state| {
+            if reverting.get() {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(window) = switch.root().and_then(|r| r.downcast_ref::<gtk::Window>().cloned()) {
+                let cmd = if state {
+                    "pkexec bash -c 'echo performance | tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor'"
+                } else {
+                    "pkexec bash -c 'echo powersave | tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor'"
+                };
+                let cfg = Rc::clone(&governor_config);
+                let sw = switch.clone();
+                let rev = Rc::clone(&reverting);
+                terminal::show(
+                    &window,
+                    "CPU Governor",
+                    cmd,
+                    Some(Box::new(move |success| {
+                        if success {
+                            cfg.set_performance_cpu_governor(state);
+                            sw.set_state(state);
+                        } else {
+                            rev.set(true);
+                            sw.set_active(!state);
+                            sw.set_state(!state);
+                            rev.set(false);
+                        }
+                    })),
+                );
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
     governor_row.add_suffix(&governor_switch);
     governor_row.set_activatable_widget(Some(&governor_switch));
     tweaks_group.add(&governor_row);
@@ -213,17 +237,42 @@ pub fn new() -> gtk::Box {
         .valign(gtk::Align::Center)
         .active(config.gaming_kernel_parameters())
         .build();
-    let kernel_config = Rc::clone(&config);
-    kernel_switch.connect_state_set(move |switch, state| {
-        kernel_config.set_gaming_kernel_parameters(state);
-        if state {
-            if let Some(window) = switch.root().and_then(|r| r.downcast_ref::<gtk::Window>().cloned()) {
-                let cmd = "pkexec bash -c 'sysctl -w vm.max_map_count=2147483642 && echo vm.max_map_count=2147483642 > /etc/sysctl.d/99-gaming.conf'";
-                terminal::show(&window, "Gaming Kernel Parameters", cmd, None);
+    {
+        let kernel_config = Rc::clone(&config);
+        let reverting = Rc::new(std::cell::Cell::new(false));
+        kernel_switch.connect_state_set(move |switch, state| {
+            if reverting.get() {
+                return glib::Propagation::Proceed;
             }
-        }
-        glib::Propagation::Proceed
-    });
+            if state {
+                if let Some(window) = switch.root().and_then(|r| r.downcast_ref::<gtk::Window>().cloned()) {
+                    let cmd = "pkexec bash -c 'sysctl -w vm.max_map_count=2147483642 && echo vm.max_map_count=2147483642 > /etc/sysctl.d/99-gaming.conf'";
+                    let cfg = Rc::clone(&kernel_config);
+                    let sw = switch.clone();
+                    let rev = Rc::clone(&reverting);
+                    terminal::show(
+                        &window,
+                        "Gaming Kernel Parameters",
+                        cmd,
+                        Some(Box::new(move |success| {
+                            if success {
+                                cfg.set_gaming_kernel_parameters(true);
+                                sw.set_state(true);
+                            } else {
+                                rev.set(true);
+                                sw.set_active(false);
+                                sw.set_state(false);
+                                rev.set(false);
+                            }
+                        })),
+                    );
+                    return glib::Propagation::Stop;
+                }
+            }
+            kernel_config.set_gaming_kernel_parameters(state);
+            glib::Propagation::Proceed
+        });
+    }
     kernel_row.add_suffix(&kernel_switch);
     kernel_row.set_activatable_widget(Some(&kernel_switch));
     tweaks_group.add(&kernel_row);
@@ -237,17 +286,42 @@ pub fn new() -> gtk::Box {
         .valign(gtk::Align::Center)
         .active(config.esync_fsync())
         .build();
-    let esync_config = Rc::clone(&config);
-    esync_switch.connect_state_set(move |switch, state| {
-        esync_config.set_esync_fsync(state);
-        if state {
-            if let Some(window) = switch.root().and_then(|r| r.downcast_ref::<gtk::Window>().cloned()) {
-                let cmd = "pkexec bash -c 'echo \"* soft nofile 524288\" > /etc/security/limits.d/99-gaming.conf && echo \"* hard nofile 524288\" >> /etc/security/limits.d/99-gaming.conf'";
-                terminal::show(&window, "Esync/Fsync Limits", cmd, None);
+    {
+        let esync_config = Rc::clone(&config);
+        let reverting = Rc::new(std::cell::Cell::new(false));
+        esync_switch.connect_state_set(move |switch, state| {
+            if reverting.get() {
+                return glib::Propagation::Proceed;
             }
-        }
-        glib::Propagation::Proceed
-    });
+            if state {
+                if let Some(window) = switch.root().and_then(|r| r.downcast_ref::<gtk::Window>().cloned()) {
+                    let cmd = "pkexec bash -c 'echo \"* soft nofile 524288\" > /etc/security/limits.d/99-gaming.conf && echo \"* hard nofile 524288\" >> /etc/security/limits.d/99-gaming.conf'";
+                    let cfg = Rc::clone(&esync_config);
+                    let sw = switch.clone();
+                    let rev = Rc::clone(&reverting);
+                    terminal::show(
+                        &window,
+                        "Esync/Fsync Limits",
+                        cmd,
+                        Some(Box::new(move |success| {
+                            if success {
+                                cfg.set_esync_fsync(true);
+                                sw.set_state(true);
+                            } else {
+                                rev.set(true);
+                                sw.set_active(false);
+                                sw.set_state(false);
+                                rev.set(false);
+                            }
+                        })),
+                    );
+                    return glib::Propagation::Stop;
+                }
+            }
+            esync_config.set_esync_fsync(state);
+            glib::Propagation::Proceed
+        });
+    }
     esync_row.add_suffix(&esync_switch);
     esync_row.set_activatable_widget(Some(&esync_switch));
     tweaks_group.add(&esync_row);

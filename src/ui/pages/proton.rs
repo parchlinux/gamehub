@@ -343,11 +343,10 @@ fn build_page(
                     };
 
                     let cmd = format!(
-                        "mkdir -p '{install_dir}' && \
-                         cd /tmp && \
-                         curl -fsSL -o '{asset}' '{url}' && \
-                         tar {tar_flag} -xf '{asset}' -C '{install_dir}' && \
-                         rm -f '{asset}'",
+                        "tmp=$(mktemp -d) && trap 'rm -rf \"$tmp\"' EXIT && \
+                         mkdir -p '{install_dir}' && \
+                         curl -fsSL -o \"$tmp\"/'{asset}' '{url}' && \
+                         tar {tar_flag} -xf \"$tmp\"/'{asset}' -C '{install_dir}'",
                         install_dir = shell_escape(&install_dir.to_string_lossy()),
                         asset = shell_escape(&release.asset_name),
                         url = shell_escape(&release.download_url),

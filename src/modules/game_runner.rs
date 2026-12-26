@@ -141,13 +141,7 @@ impl GameRunner {
     pub fn resolve_proton(version: Option<&str>) -> Option<InstalledVersion> {
         let mut installed = Self::list_installed_protons();
         let default_proton = crate::config::AppConfig::new().default_proton();
-        let preferred = version.or_else(|| {
-            if default_proton.is_empty() {
-                None
-            } else {
-                Some(default_proton.as_str())
-            }
-        });
+        let preferred = version.or((!default_proton.is_empty()).then_some(default_proton.as_str()));
         match preferred {
             Some(v) => match installed.iter().position(|p| p.version == v) {
                 Some(i) => Some(installed.swap_remove(i)),

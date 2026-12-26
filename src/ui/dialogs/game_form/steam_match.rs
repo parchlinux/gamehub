@@ -104,10 +104,9 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
             filters.append(&filter);
             chooser.set_filters(Some(&filters));
 
-            let window_for_closure = root_window.clone();
-
+            let toast_target = form_inner.toast_overlay.clone();
             let browse_covers_dir = form.covers_dir.clone();
-            
+
             chooser.open(Some(&root_window), gio::Cancellable::NONE, move |result| {
                 if let Ok(file) = result {
                     if let Some(src_path) = file.path() {
@@ -116,9 +115,7 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
                         let _ = std::fs::create_dir_all(&browse_covers_dir);
                         if std::fs::copy(&src_path, &target_path).is_ok() {
                             remove_btn_inner.set_visible(true);
-                            if let Some(toast_overlay) = window_for_closure.child().and_then(|c| c.downcast::<adw::ToastOverlay>().ok()) {
-                                toast_overlay.add_toast(adw::Toast::new("Custom cover art applied successfully!"));
-                            }
+                            toast_target.add_toast(adw::Toast::new("Custom cover art applied successfully!"));
                         }
                     }
                 }
@@ -139,13 +136,9 @@ pub(super) fn group(form: &Rc<FormState>) -> adw::PreferencesGroup {
                 }
 
                 custom_art_remove_clone.set_visible(false);
-
-                if let Some(root_window) = custom_art_remove_clone.root().and_then(|r| r.downcast::<gtk::Window>().ok()) {
-                    if let Some(toast_overlay) = root_window.child().and_then(|c| c.downcast::<adw::ToastOverlay>().ok()) {
-                        // Toast message updated to explicitly let the user know we're falling back [1]
-                        toast_overlay.add_toast(adw::Toast::new("Custom cover art removed! Online cover will reload on Save."));
-                    }
-                }
+                form.toast_overlay.add_toast(adw::Toast::new(
+                    "Custom cover art removed! Online cover will reload on Save.",
+                ));
             }
         });
     }

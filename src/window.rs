@@ -234,7 +234,7 @@ fn rebuild_groups_list(groups_list: &gtk::ListBox, library: &Rc<RefCell<GameLibr
 
         let count = lib.group_game_count(&group.id);
         let count_label = gtk::Label::builder()
-            .label(&count.to_string())
+            .label(count.to_string())
             .css_classes(["dim-label", "caption"])
             .valign(gtk::Align::Center)
             .build();
