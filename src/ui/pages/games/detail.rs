@@ -668,17 +668,36 @@ pub(super) fn launch_game(state: State, game: GameEntry) {
             );
             match result {
                 Ok(()) => {
-                    toast(&state, &format!("Launching {} with Proton…", game.name));
-                    populate_detail(&state, &game.id);
+                    if game.source == GameSource::Steam {
+                        if let Some(mut entry) = state.library.borrow().get(&game.id).cloned() {
+                            entry.last_played = Some(now_secs());
+                            state.library.borrow_mut().update(entry);
+                        }
+                        toast(&state, &format!("Launching {} via Steam…", game.name));
+                    } else if game.source == GameSource::Native {
+                        toast(&state, &format!("Launching {}…", game.name));
+                    } else {
+                        toast(&state, &format!("Launching {} with Proton…", game.name));
+                    }
+                    super::grid::rebuild_grid(&state);
+                    if state.current_detail.borrow().as_deref() == Some(game.id.as_str()) {
+                        populate_detail(&state, &game.id);
+                    }
                 }
                 Err(e) => {
                     toast(&state, &e);
-                    populate_detail(&state, &game.id);
+                    super::grid::rebuild_grid(&state);
+                    if state.current_detail.borrow().as_deref() == Some(game.id.as_str()) {
+                        populate_detail(&state, &game.id);
+                    }
                 }
             }
         } else {
             toast(&state, "Pre-launch checks failed — fix the highlighted rows");
-            populate_detail(&state, &game.id);
+            super::grid::rebuild_grid(&state);
+            if state.current_detail.borrow().as_deref() == Some(game.id.as_str()) {
+                populate_detail(&state, &game.id);
+            }
         }
         glib::ControlFlow::Break
     });

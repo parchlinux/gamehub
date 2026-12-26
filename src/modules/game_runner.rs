@@ -18,9 +18,35 @@ fn running_registry() -> &'static Mutex<HashMap<String, i32>> {
 
 pub struct GameRunner;
 
+fn pid_is_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let stat_path = format!("/proc/{}/stat", pid);
+    let Ok(stat) = std::fs::read_to_string(&stat_path) else {
+        return false;
+    };
+    // Process state character sits right after the closing `)` of comm.
+    if let Some(after) = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start()) {
+        if let Some(state_ch) = after.chars().next() {
+            return !matches!(state_ch, 'Z' | 'X' | 'x');
+        }
+    }
+    true
+}
+
 impl GameRunner {
     pub fn is_running(id: &str) -> bool {
-        running_registry().lock().unwrap().contains_key(id)
+        let mut reg = running_registry().lock().unwrap();
+        let Some(&pid) = reg.get(id) else {
+            return false;
+        };
+        if pid_is_alive(pid) {
+            true
+        } else {
+            reg.remove(id);
+            false
+        }
     }
 
     pub fn which(binary: &str) -> bool {
@@ -164,7 +190,7 @@ impl GameRunner {
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
-            on_exit(0, true);
+            let _ = on_exit;
             return Ok(());
         }
 
@@ -296,7 +322,7 @@ impl GameRunner {
 
         // Deliver the exit on the main loop so the callback can touch widgets.
         let mut on_exit = Some(on_exit);
-        glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+        glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
             match rx.try_recv() {
                 Ok((secs, ok)) => {
                     if let Some(cb) = on_exit.take() {
@@ -336,6 +362,69 @@ impl GameRunner {
     /// Pre-launch verification of everything a game needs to run.
     pub fn run_preflight(game: &GameEntry) -> Vec<CheckRow> {
         let mut rows = Vec::new();
+
+        if game.source == GameSource::Steam {
+            match game.steam_appid {
+                Some(appid) => rows.push(CheckRow {
+                    item: "Steam AppID",
+                    verdict: CheckVerdict::Pass,
+                    detail: format!("AppID {}", appid),
+                }),
+                None => rows.push(CheckRow {
+                    item: "Steam AppID",
+                    verdict: CheckVerdict::Fail,
+                    detail: "Missing Steam AppID".to_string(),
+                }),
+            }
+            if Self::which("steam") || Self::which("xdg-open") {
+                rows.push(CheckRow {
+                    item: "Steam client",
+                    verdict: CheckVerdict::Pass,
+                    detail: "Ready to launch via Steam".to_string(),
+                });
+            } else {
+                rows.push(CheckRow {
+                    item: "Steam client",
+                    verdict: CheckVerdict::Fail,
+                    detail: "Neither steam nor xdg-open was found".to_string(),
+                });
+            }
+            return rows;
+        }
+
+        if game.source == GameSource::Native {
+            let exe = game.exe_path.trim();
+            if !exe.is_empty() && (PathBuf::from(exe).is_file() || Self::which(exe)) {
+                rows.push(CheckRow {
+                    item: "Game executable",
+                    verdict: CheckVerdict::Pass,
+                    detail: game.exe_path.clone(),
+                });
+            } else {
+                rows.push(CheckRow {
+                    item: "Game executable",
+                    verdict: CheckVerdict::Fail,
+                    detail: format!("Executable not found: {}", game.exe_path),
+                });
+            }
+            if game.use_gamemode {
+                rows.push(CheckRow {
+                    item: "GameMode",
+                    verdict: if Self::gamemode_available() {
+                        CheckVerdict::Pass
+                    } else {
+                        CheckVerdict::Fail
+                    },
+                    detail: if Self::gamemode_available() {
+                        "gamemoderun found — performance optimizations active on launch".to_string()
+                    } else {
+                        "gamemoderun not found — install the gamemode package or disable the toggle"
+                            .to_string()
+                    },
+                });
+            }
+            return rows;
+        }
 
         match Self::which_detail("umu-run") {
             Some(path) => rows.push(CheckRow {
@@ -501,5 +590,26 @@ mod tests {
         let exe_row = rows.iter().find(|r| r.item == "Game executable").unwrap();
         assert!(matches!(exe_row.verdict, CheckVerdict::Fail));
         assert!(!GameRunner::preflight_passed(&rows));
+    }
+
+    #[test]
+    fn test_preflight_steam_game_passes_without_exe() {
+        let game = GameEntry {
+            id: "counter-strike-2".into(),
+            name: "Counter-Strike 2".into(),
+            exe_path: String::new(),
+            workdir: None,
+            args: vec![],
+            proton_version: None,
+            steam_appid: Some(730),
+            use_gamemode: false,
+            last_played: None,
+            playtime_secs: 0,
+            prefix_path: None,
+            source: GameSource::Steam,
+            group_id: None,
+        };
+        let rows = GameRunner::run_preflight(&game);
+        assert!(rows.iter().any(|r| r.item == "Steam AppID" && matches!(r.verdict, CheckVerdict::Pass)));
     }
 }

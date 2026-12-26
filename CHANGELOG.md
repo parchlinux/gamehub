@@ -5,6 +5,14 @@ All notable changes to Parch Linux Gamehub will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-26
+
+### Fixed
+
+- **Steam & Native pre-launch checks**: Fixed `GameRunner::run_preflight` so Steam games (like Counter-Strike 2, which have no local `exe_path`) and native Linux games run dedicated checks instead of failing Wine/umu-launcher checks.
+- **Steam launch handling**: Stopped invoking `on_exit` synchronously when spawning `steam -applaunch`, and updated `last_played` cleanly with a Steam-specific launch toast.
+- **Immediate running/exited UI updates**: Fixed `launch_game` to rebuild the Games grid immediately on launch (without pushing the detail view when launched from a card), poll game exit every 200 ms, and verify `/proc/<pid>/stat` in `is_running()` so card and detail states refresh immediately when a game exits.
+
 ## [0.4.1] - 2026-12-26
 
 ### Added
